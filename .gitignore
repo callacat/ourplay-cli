@@ -1,0 +1,4 @@
+dist/
+ourplay-cli
+ourplay-cli.exe
+*.test
