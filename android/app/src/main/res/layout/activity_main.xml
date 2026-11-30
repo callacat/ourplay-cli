@@ -12,7 +12,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="28dp"
+        android:layout_marginTop="24dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -101,8 +101,8 @@
     <!-- 连接按钮：外圈光晕 + 渐变圆 -->
     <FrameLayout
         android:id="@+id/connectWrapper"
-        android:layout_width="188dp"
-        android:layout_height="188dp"
+        android:layout_width="172dp"
+        android:layout_height="172dp"
         android:layout_gravity="center_horizontal">
 
         <FrameLayout
@@ -114,8 +114,8 @@
 
         <FrameLayout
             android:id="@+id/connectButton"
-            android:layout_width="164dp"
-            android:layout_height="164dp"
+            android:layout_width="150dp"
+            android:layout_height="150dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_btn_gradient"
             android:clickable="true"
@@ -157,7 +157,7 @@
         android:id="@+id/sessionText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="18dp"
+        android:layout_marginTop="14dp"
         android:gravity="center"
         android:text="@string/session_idle"
         android:textColor="@color/text_secondary"
@@ -194,7 +194,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="20dp"
         android:gravity="center"
         android:textColor="@color/text_tertiary"
         android:textSize="10sp" />

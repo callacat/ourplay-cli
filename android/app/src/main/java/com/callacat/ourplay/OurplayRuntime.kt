@@ -81,6 +81,9 @@ object OurplayRuntime {
             directory(ctx.filesDir)
             redirectErrorStream(true)
             environment()["HOME"] = ctx.filesDir.absolutePath
+            // Android 无 /etc/resolv.conf：纯 Go 解析器会退到 [::1]:53 被拒。
+            // 注入可达 DNS（核心 resolver.go 读取），进程已 addDisallowedApplication，可直连。
+            environment()["OURPLAY_DNS"] = "223.5.5.5:53"
         }
         val started = runCatching { pb.start() }
             .onFailure { Log.e(TAG, "ProcessBuilder.start failed: $it", it) }
