@@ -42,6 +42,77 @@ jobs:
           }
           if ($bad) { exit 1 }
 
+  # Windows 验收：exe 能在真 Windows 上起 SOCKS5；系统代理脚本可应用/还原。
+  # 出口 IP 受 runner 到国内节点链路影响，失败只记 WARN（真机验收为准）。
+  windows-smoke:
+    needs: vet
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Build windows exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -trimpath -ldflags="-s -w" -o dist/ourplay-cli.exe .
+          Get-ChildItem dist | Format-Table Name,Length
+      - name: "Smoke: SOCKS5 listen + egress + set-proxy.ps1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outLog = Join-Path $env:RUNNER_TEMP 'ourplay.out'
+          $errLog = Join-Path $env:RUNNER_TEMP 'ourplay.err'
+          $p = Start-Process -FilePath dist\ourplay-cli.exe -PassThru `
+            -ArgumentList '-listen','127.0.0.1:11080','-region','hk' `
+            -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              if (Get-NetTCPConnection -LocalPort 11080 -State Listen -ErrorAction SilentlyContinue) { $ok = $true; break }
+              if ($p.HasExited) { break }
+              Start-Sleep -Seconds 2
+            }
+            Get-Content $errLog -ErrorAction SilentlyContinue | Select-Object -Last 10
+            if (-not $ok) { throw 'SOCKS5 127.0.0.1:11080 未监听（核心启动失败）' }
+            Write-Host 'PASS: exe 起 SOCKS5 监听'
+
+            $direct = (curl.exe -s -m 20 https://www.cloudflare.com/cdn-cgi/trace)
+            $tunnel = (curl.exe -s -m 45 --socks5-hostname 127.0.0.1:11080 https://www.cloudflare.com/cdn-cgi/trace)
+            $dIp = ($direct | Select-String '^ip=').Line
+            $tIp = ($tunnel | Select-String '^ip=').Line
+            $tLoc = ($tunnel | Select-String '^loc=').Line
+            Write-Host "direct=$dIp tunnel=$tIp $tLoc"
+            if ($tIp -and $tIp -ne $dIp) {
+              Write-Host "PASS: 经 SOCKS5 出口 $tIp ≠ 直连 $dIp"
+            } else {
+              Write-Warning 'WARN: 隧道出口未取到或与直连同（runner→国内节点链路限制，真机验收为准）'
+            }
+
+            # 系统代理脚本：应用 → 断言注册表 → 还原
+            & powershell -ExecutionPolicy Bypass -File windows\set-proxy.ps1 -SocksAddr '127.0.0.1:11080'
+            $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+            $v = Get-ItemProperty -Path $k
+            if ($v.ProxyEnable -ne 1) { throw "ProxyEnable=$($v.ProxyEnable)，期望 1" }
+            if ($v.ProxyServer -ne 'socks=127.0.0.1:11080') { throw "ProxyServer=$($v.ProxyServer)，期望 socks=127.0.0.1:11080" }
+            Write-Host 'PASS: 系统代理已指向 SOCKS5'
+            & powershell -ExecutionPolicy Bypass -File windows\set-proxy.ps1 -Off
+            $v2 = Get-ItemProperty -Path $k
+            if ($v2.ProxyEnable -ne 0) { throw "还原后 ProxyEnable=$($v2.ProxyEnable)，期望 0" }
+            Write-Host 'PASS: 系统代理已还原'
+          } finally {
+            if (-not $p.HasExited) { $p.Kill(); $null = $p.WaitForExit(5000) }
+            Start-Sleep -Seconds 1
+            if (Get-NetTCPConnection -LocalPort 11080 -State Listen -ErrorAction SilentlyContinue) {
+              throw '进程退出后 11080 仍在监听'
+            }
+            Write-Host 'PASS: 退出释放端口'
+          }
+
   build:
     needs: vet
     runs-on: ubuntu-latest
@@ -221,7 +292,7 @@ jobs:
             bash avd-verify.sh
 
   release:
-    needs: [build, android]
+    needs: [build, android, windows-smoke]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
