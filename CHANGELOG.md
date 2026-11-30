@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-11-30
+
+### Added
+
+- **支持选择具体节点**（原来只能选地区，节点由客户端内部自选、用户不可见）：
+  - CLI `-node <ip:port>`：固定节点，跳过自动选择（探活失败回退自动 + 明确日志）
+  - CLI `-list-nodes -json`：机器可读输出 `{server, port, isp, region, alive, latency_ms}`，延迟为实测探活
+  - App 节点列表页：地区卡片下「节点 · ip:port ›」入口 → 列表显示 ISP + ip:port + 实测延迟（颜色分级）
+    + 「自动选择（默认）」；选择持久化，节点失效自动回退
+
 ### Added
 
 - **CLI 支持选择具体节点**：
