@@ -1,0 +1,31 @@
+# Changelog
+
+本项目的重要变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
+
+## [1.0.0] - 2026-11-30
+
+首个正式版：协议自研、全平台、Android 壳功能完整。
+
+### Added
+
+- **协议客户端（单文件 Go，纯 stdlib 零依赖）**
+  - guest 会话 → 节点目录 → zs 票据 → Shadowsocks 2017 AEAD 隧道（完整链路见 README）
+  - SOCKS5 TCP 出口；`-auth` 用户名口令；`-refresh` 定时换节点
+  - 7 个地区：`hk` `jp` `tw` `us` `kr` `sea`（新加坡）`eu`（德国）
+  - 节点抖动自愈：探活全失败退避重试、首连健康自检、启动失败不退出
+- **Android 壳（VpnService 全流量接管）**
+  - 深色 / 白天双主题，三档切换（跟随系统 / 白天 / 夜间），SharedPreferences 持久化
+  - 地区卡片横向滑动 + 分页点提示（7 地区）
+  - 检查更新：GitHub Release API，版本比较 + 一键跳转
+  - 分应用代理：全量 / 白名单（`addAllowedApplication`），应用列表搜索
+- **跨平台产物**：linux / windows / darwin × amd64 / arm64，静态交叉编译
+- **CI**：`vet`（gofmt/vet/test）→ `build`（6 平台）→ `windows-smoke`（真 Windows runner 端到端）→ `android`（编 libourplay.so + gradle + 签名/版本三处断言 + AVD 硬门）→ tag `v*` 触发 `release`
+
+### 已知限制
+
+- 仅 TCP：服务端 `routeMode=tcp_only`，UDP 不可用（游戏联机/语音不支持）
+- 仅 guest 会话：未实现账号登录（协议无登录端点，VIP 线路不可用）
+- 节点为短租约：服务端存在整批抖动窗口，客户端已做退避重试
+
+## [Unreleased]
