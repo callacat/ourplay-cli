@@ -3,6 +3,19 @@
 本项目的重要变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-11-30
+
+### Changed
+
+- **设置入口改为整行卡片**：分应用代理 / 外观从 12sp 小字改成 `minHeight=72dp` 可点卡片
+  （24dp 图标 + 15sp 标题 + 13sp 当前值 + 右箭头），触控目标 ≥48dp（CI AVD 门断言），
+  解决「不明显、不好点、太小」。
+- 新增 `ic_shield` / `ic_theme` vector 图标。
+
+### Fixed
+
+- 分应用代理页应用列表改后台加载，修复慢盘设备首次进入 ANR（CMP-491）。
+
 ## [1.0.0] - 2026-11-30
 
 首个正式版：协议自研、全平台、Android 壳功能完整。
