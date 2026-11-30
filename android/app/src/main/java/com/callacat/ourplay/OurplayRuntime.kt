@@ -135,11 +135,16 @@ object OurplayRuntime {
         process = null
         _running.value = false
         _core.value = CoreStatus()
-        runCatching {
-            p?.destroy()
-            // SIGTERM 不退出时补刀，避免旧内核活着占住监听端口。
-            if (p != null && !p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
+        if (p != null) {
+            runCatching { p.destroy() }
+            val exited = runCatching { p.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (!exited) {
+                Log.w(TAG, "core 未响应 SIGTERM，强制结束")
+                runCatching { p.destroyForcibly() }
+            }
         }
+        // SIGSTOP/卡死的内核不响应 SIGTERM，会一直占着 1080 让新内核 bind 失败；
+        // pkill -9 兜底按名字清理本 App 的内核进程。
         killStale()
         lastLog = "stopped"
         Log.i(TAG, lastLog)
@@ -150,7 +155,7 @@ object OurplayRuntime {
 
     private fun killStale() {
         runCatching {
-            ProcessBuilder("sh", "-c", "pkill -f libourplay.so")
+            ProcessBuilder("sh", "-c", "pkill -9 -f libourplay.so")
                 .redirectErrorStream(true).start().waitFor()
         }
     }
