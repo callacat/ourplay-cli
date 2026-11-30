@@ -452,9 +452,37 @@ func (p *pool) regions() []string {
 	return out
 }
 
-// resolve 完成一轮「登录 -> 目录 -> 取票 -> 探活选节点」。
-// 探活是必要的：节点 TCP 能连上但隧道不回数据的情况很常见，不试跑一遍会挑到死节点。
+const maxProbe = 4 // 单轮探活上限，避免一池子死节点时启动过慢
+
+// resolve 是 resolveOnce 的带退避重试包装：服务端存在整批节点同时抖动的窗口，
+// 全候选探活失败时按 5/10/15s 退避重试（最多 3 次，总计 30s），
+// 不再硬选死节点、干等 15m refresh 才恢复（CMP-485 实测缺陷）。
 func (p *pool) resolve(ctx context.Context) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			wait := time.Duration(5*attempt) * time.Second
+			log.Printf("[resolve] %v 后重试（第 %d/3 次）", wait, attempt)
+			select {
+			case <-ctx.Done():
+				if err == nil {
+					err = ctx.Err()
+				}
+				return err
+			case <-time.After(wait):
+			}
+		}
+		if err = p.resolveOnce(ctx); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// resolveOnce 完成一轮「登录 -> 目录 -> 取票 -> 探活选节点」。
+// 探活是必要的：节点 TCP 能连上但隧道不回数据的情况很常见，不试跑一遍会挑到死节点。
+// 全候选探活失败时不覆盖当前节点（保留可用旧节点），由 healthLoop 继续自愈。
+func (p *pool) resolveOnce(ctx context.Context) error {
 	if err := p.pkgNode(ctx); err != nil {
 		return err
 	}
@@ -466,23 +494,33 @@ func (p *pool) resolve(ctx context.Context) error {
 		return err
 	}
 	_, ticket := p.snapshot()
-	chosen := cands[0]
-	for i, n := range cands {
-		if i >= 4 {
-			break // 探活上限，避免一池子死节点时启动过慢
-		}
+	limit := len(cands)
+	if limit > maxProbe {
+		limit = maxProbe
+	}
+	var failed []string
+	for i := 0; i < limit; i++ {
+		n := cands[i]
 		if err := p.probe(ctx, n, ticket); err != nil {
-			log.Printf("[resolve] 节点 %s 探活失败: %v", n.addr(), err)
+			log.Printf("[resolve] 探活失败 node=%s: %v", n.addr(), err)
+			failed = append(failed, n.addr())
 			continue
 		}
-		chosen = n
-		break
+		prev, _ := p.snapshot()
+		p.mu.Lock()
+		p.cur = n
+		p.loadErr = nil
+		p.mu.Unlock()
+		if prev.addr() != n.addr() {
+			log.Printf("[resolve] 选定节点 %s region=%s isp=%s", n.addr(), n.Region, n.ISP)
+		}
+		return nil
 	}
-	p.mu.Lock()
-	p.cur = chosen
-	p.loadErr = nil
-	p.mu.Unlock()
-	return nil
+	cur, _ := p.snapshot()
+	if cur.Password != "" {
+		return fmt.Errorf("候选全探活失败（%d 个，服务端可能抖动），保留当前节点 %s", len(failed), cur.addr())
+	}
+	return fmt.Errorf("候选全探活失败（%d 个，服务端可能抖动）: %s", len(failed), strings.Join(failed, ","))
 }
 
 // probe 用一次真实 HTTP 请求确认隧道可用（任意字节返回即算活）。
@@ -520,16 +558,54 @@ func (p *pool) refreshLoop(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c, cancel := context.WithTimeout(ctx, 30*time.Second)
+			c, cancel := context.WithTimeout(ctx, 60*time.Second)
+			prev, _ := p.snapshot()
 			if err := p.resolve(c); err != nil {
-				log.Printf("[refresh] 失败，沿用当前节点: %v", err)
-			} else {
-				n, _ := p.snapshot()
+				log.Printf("[refresh] 失败，沿用当前节点 %s: %v", prev.addr(), err)
+			} else if n, _ := p.snapshot(); n.addr() != prev.addr() {
 				log.Printf("[refresh] 换节点 %s region=%s isp=%s", n.addr(), n.Region, n.ISP)
 			}
 			cancel()
 		}
 	}
+}
+
+// healthLoop 每 20s 对当前节点做一次真实隧道自检（HTTP 204），失败立即重新取节点，
+// 服务端抖动窗口结束后 ≤60s 自愈，无需人工重启（CMP-485 判据）。
+func (p *pool) healthLoop(ctx context.Context) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur, ticket := p.snapshot()
+		if ticket == "" || cur.Password == "" {
+			p.recover(ctx, "尚无可用节点")
+			continue
+		}
+		pc, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := p.probe(pc, cur, ticket)
+		cancel()
+		if err != nil {
+			log.Printf("[health] 隧道不可用 node=%s: %v", cur.addr(), err)
+			p.recover(ctx, "当前节点隧道不可用")
+		}
+	}
+}
+
+// recover 重新走一轮 resolve（含退避重试）并上报结果。
+func (p *pool) recover(ctx context.Context, why string) {
+	c, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if err := p.resolve(c); err != nil {
+		log.Printf("[health] %s，自愈失败: %v", why, err)
+		return
+	}
+	n, _ := p.snapshot()
+	log.Printf("[health] %s，自愈成功：节点 %s region=%s isp=%s", why, n.addr(), n.Region, n.ISP)
 }
 
 // ---------------------------------------------------------------- zs 隧道
@@ -968,7 +1044,7 @@ func main() {
 	}
 
 	p := newPool(*pkg, *region)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	if *list || *regions {
@@ -995,10 +1071,12 @@ func main() {
 	}
 
 	if err := p.resolve(ctx); err != nil {
-		log.Fatalf("初始化失败: %v", err)
+		// 不退出：SOCKS5 照常监听，healthLoop 后台持续自愈（服务端抖动窗口结束后自动恢复）。
+		log.Printf("[startup] 初始取节点失败（后台重试中）: %v", err)
+	} else {
+		n, _ := p.snapshot()
+		log.Printf("ourplay-cli %s 节点 %s region=%s isp=%s", version, n.addr(), n.Region, n.ISP)
 	}
-	n, _ := p.snapshot()
-	log.Printf("ourplay-cli %s 节点 %s region=%s isp=%s", version, n.addr(), n.Region, n.ISP)
 
 	srv := &socksServer{pool: p, logger: *verbose}
 	if *auth != "" {
@@ -1016,5 +1094,6 @@ func main() {
 		*listen, *region, *auth != "", *pkg, *refresh)
 
 	go p.refreshLoop(context.Background(), *refresh)
+	go p.healthLoop(context.Background())
 	log.Fatal(srv.serve(ln))
 }
