@@ -15,6 +15,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 分应用代理选择页（移植自 ccspeed）。
@@ -22,6 +26,12 @@ import androidx.appcompat.widget.SwitchCompat
  */
 class PerAppProxyActivity : AppCompatActivity() {
     private data class AppEntry(val pkg: String, val label: String)
+
+    companion object {
+        /** 进程内缓存：慢盘设备首次 loadLaunchableApps 可达数秒（逐个应用打开 ApkAssets），二次进入直接命中。 */
+        @Volatile
+        private var cachedEntries: List<AppEntry>? = null
+    }
 
     private lateinit var list: ListView
     private lateinit var hint: TextView
@@ -72,7 +82,6 @@ class PerAppProxyActivity : AppCompatActivity() {
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
 
-        allEntries = loadLaunchableApps()
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -89,9 +98,25 @@ class PerAppProxyActivity : AppCompatActivity() {
             updateHint()
             scheduleRestart()
         }
-        applyFilter("")
+        // queryIntentActivities + 逐应用 loadLabel（加载 ApkAssets）在慢盘多应用设备上可超 5s，
+        // 主线程同步做会 ANR（CMP-491），必须放后台；加载完成前 hint 显示加载态。
+        val cached = cachedEntries
+        if (cached != null) {
+            allEntries = cached
+            applyFilter("")
+            updateHint()
+        } else {
+            hint.text = "正在加载应用列表…"
+            lifecycleScope.launch {
+                val entries = withContext(Dispatchers.IO) {
+                    cachedEntries ?: loadLaunchableApps().also { cachedEntries = it }
+                }
+                allEntries = entries
+                applyFilter(search.text.toString())
+                updateHint()
+            }
+        }
         loading = false
-        updateHint()
     }
 
     /**
