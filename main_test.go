@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -261,5 +262,104 @@ func TestSocksDialTimeoutDoesNotWedgeServer(t *testing.T) {
 	}
 	if rep := connect(); rep == 0 {
 		t.Fatal("第二次连接仍应被 accept 并回非 0 REP")
+	}
+}
+
+// 验收判据：连→断→再连连续 10 次不退化；保持一条长连接期间，新连接仍能建立。
+func TestSocksServerMultiConnAndLongConn(t *testing.T) {
+	pipes := make(chan net.Conn, 64)
+	srv := &socksServer{
+		handshakeTimeout: time.Second,
+		dialTimeout:      time.Second,
+		dial: func(context.Context, string) (net.Conn, error) {
+			server, client := net.Pipe()
+			pipes <- client // 保留客户端侧，模拟不主动关闭的长连接
+			return server, nil
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go srv.serve(ln)
+	addr := ln.Addr().String()
+
+	open := func() net.Conn {
+		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		c.Write([]byte{5, 1, 0})
+		hello := make([]byte, 2)
+		if _, err := io.ReadFull(c, hello); err != nil {
+			t.Fatalf("greeting 无响应: %v", err)
+		}
+		host := "example.com"
+		req := append([]byte{5, 1, 0, 3, byte(len(host))}, []byte(host)...)
+		req = append(req, 0, 80)
+		c.Write(req)
+		rep := make([]byte, 4)
+		if _, err := io.ReadFull(c, rep); err != nil {
+			t.Fatalf("CONNECT 回复超时: %v", err)
+		}
+		if rep[1] != 0 {
+			t.Fatalf("CONNECT 应成功，REP=%d", rep[1])
+		}
+		c.SetDeadline(time.Time{})
+		return c
+	}
+
+	for i := 0; i < 10; i++ {
+		open().Close()
+	}
+	longLived := open()
+	defer longLived.Close()
+	for i := 0; i < 5; i++ {
+		open().Close()
+	}
+	close(pipes)
+	for p := range pipes {
+		p.Close()
+	}
+}
+
+// 长连接空闲超时必须回收（上游静默丢包时释放 fd，让客户端重连）。
+func TestRelayIdleTimeoutReclaims(t *testing.T) {
+	old := relayIdleTimeout
+	relayIdleTimeout = 120 * time.Millisecond
+	defer func() { relayIdleTimeout = old }()
+
+	aServer, aClient := net.Pipe()
+	bServer, bClient := net.Pipe()
+	defer aClient.Close()
+	defer bClient.Close()
+	go relay(aServer, bServer)
+
+	aClient.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := aClient.Read(make([]byte, 1)); err == nil {
+		t.Fatal("空闲连接应被回收")
+	}
+}
+
+// 节点切换后应主动断开旧隧道（否则长连接一直挂在失效节点上）。
+func TestPoolDropTunnelsOnNodeChange(t *testing.T) {
+	p := &pool{tunnels: map[net.Conn]struct{}{}}
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	p.trackTunnel(c1)
+
+	same := node{Host: "1.1.1.1", Port: 1}
+	p.dropTunnelsIfChanged(same, same)
+	c2.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	if _, err := c2.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("同节点不应断开隧道，got %v", err)
+	}
+
+	p.dropTunnelsIfChanged(same, node{Host: "2.2.2.2", Port: 2})
+	c2.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c2.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("节点切换应断开隧道，got %v", err)
 	}
 }

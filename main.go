@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -249,14 +250,50 @@ type pool struct {
 	zs       zsAPI
 	loadErr  error
 	http     *http.Client
+	// tunnels 记录在用的上游隧道；节点切换时统一断开，逼客户端重连（否则长连接
+	// 会一直挂在已失效节点上，表现为「用一阵子就再也连不上，重启客户端才恢复」）。
+	tunnels map[net.Conn]struct{}
 }
 
 func newPool(pkg, region, pin, nodeFile string) *pool {
 	return &pool{
 		pkg: pkg, region: region, pin: pin, nodeFile: nodeFile,
-		device: newDeviceProfile(pkg),
-		devHex: randomHex(8),
-		http:   &http.Client{Timeout: 20 * time.Second},
+		device:  newDeviceProfile(pkg),
+		devHex:  randomHex(8),
+		http:    &http.Client{Timeout: 20 * time.Second},
+		tunnels: map[net.Conn]struct{}{},
+	}
+}
+
+func (p *pool) trackTunnel(c net.Conn) {
+	p.mu.Lock()
+	if p.tunnels == nil {
+		p.tunnels = map[net.Conn]struct{}{}
+	}
+	p.tunnels[c] = struct{}{}
+	p.mu.Unlock()
+}
+
+func (p *pool) untrackTunnel(c net.Conn) {
+	p.mu.Lock()
+	delete(p.tunnels, c)
+	p.mu.Unlock()
+}
+
+// dropTunnels 断开所有在用隧道（节点切换后调用）。
+func (p *pool) dropTunnels(reason string) {
+	p.mu.Lock()
+	conns := make([]net.Conn, 0, len(p.tunnels))
+	for c := range p.tunnels {
+		conns = append(conns, c)
+	}
+	p.tunnels = map[net.Conn]struct{}{}
+	p.mu.Unlock()
+	for _, c := range conns {
+		c.Close()
+	}
+	if len(conns) > 0 {
+		log.Printf("[health] %s：断开 %d 条旧隧道，等待客户端重连", reason, len(conns))
 	}
 }
 
@@ -646,6 +683,7 @@ func (p *pool) resolveOnce(ctx context.Context) error {
 			p.pinned = &n
 			p.loadErr = nil
 			p.mu.Unlock()
+			p.dropTunnelsIfChanged(prev, n)
 			if prev.addr() != n.addr() || prev.Password == "" {
 				log.Printf("[node] 使用固定节点 %s（来源%s）region=%s isp=%s", n.addr(), from, n.Region, n.ISP)
 			}
@@ -674,6 +712,7 @@ func (p *pool) resolveOnce(ctx context.Context) error {
 		p.cur = n
 		p.loadErr = nil
 		p.mu.Unlock()
+		p.dropTunnelsIfChanged(prev, n)
 		if prev.addr() != n.addr() {
 			log.Printf("[resolve] 选定节点 %s region=%s isp=%s", n.addr(), n.Region, n.ISP)
 		}
@@ -684,6 +723,13 @@ func (p *pool) resolveOnce(ctx context.Context) error {
 		return fmt.Errorf("候选全探活失败（%d 个，服务端可能抖动），保留当前节点 %s", len(failed), cur.addr())
 	}
 	return fmt.Errorf("候选全探活失败（%d 个，服务端可能抖动）: %s", len(failed), strings.Join(failed, ","))
+}
+
+// dropTunnelsIfChanged 在节点地址变化时断开旧隧道（同节点重连不打断在用连接）。
+func (p *pool) dropTunnelsIfChanged(prev, n node) {
+	if prev.addr() != "" && prev.addr() != n.addr() {
+		p.dropTunnels("节点切换 " + prev.addr() + " → " + n.addr())
+	}
 }
 
 // probe 用一次真实 HTTP 请求确认隧道可用（任意字节返回即算活）。
@@ -1048,7 +1094,8 @@ func (p *pool) dialTunnel(ctx context.Context, target string) (net.Conn, error) 
 }
 
 func (p *pool) dialOnce(ctx context.Context, n node, ticket, host string, port int) (net.Conn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second}
+	// 单节点建连 5s：配合上层总预算，避免坏节点把一次 CONNECT 拖成分钟级。
+	d := net.Dialer{Timeout: 5 * time.Second}
 	raw, err := d.DialContext(ctx, "tcp", n.addr())
 	if err != nil {
 		return nil, err
@@ -1078,6 +1125,9 @@ type socksServer struct {
 	// 握手+请求读取的总时限、单次 CONNECT 建连总时限；0 = 不限。
 	handshakeTimeout time.Duration
 	dialTimeout      time.Duration
+	// maxConns > 0 时限制并发处理数，超限快速拒绝并记日志（不再静默耗尽 fd）。
+	maxConns int32
+	active   int32
 }
 
 func (s *socksServer) serve(ln net.Listener) error {
@@ -1088,16 +1138,23 @@ func (s *socksServer) serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return err
 			}
-			// 临时错误（fd 耗尽、连接在 accept 前被重置等）不能让整个服务退出：
-			// 否则表现为「端口还在 LISTEN 但再也不接受连接」。
-			if backoff == 0 {
-				backoff = 50 * time.Millisecond
-			} else if backoff < 2*time.Second {
-				backoff *= 2
+			var ne net.Error
+			if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) {
+				// 临时错误（fd 耗尽、连接在 accept 前被重置等）不能让整个服务退出：
+				// 否则表现为「端口还在 LISTEN 但再也不接受连接」。
+				if backoff == 0 {
+					backoff = 50 * time.Millisecond
+				} else if backoff < 2*time.Second {
+					backoff *= 2
+				}
+				log.Printf("[socks5] accept 临时失败（%v），%s 后重试", err, backoff)
+				time.Sleep(backoff)
+				continue
 			}
-			log.Printf("[socks5] accept 失败（%v），%s 后重试", err, backoff)
-			time.Sleep(backoff)
-			continue
+			// 非临时错误 = listener 已坏：关闭后返回，避免留下「还在监听但没人 accept」。
+			log.Printf("[socks5] accept 致命错误: %v，监听退出", err)
+			ln.Close()
+			return err
 		}
 		backoff = 0
 		go s.handle(c)
@@ -1106,6 +1163,21 @@ func (s *socksServer) serve(ln net.Listener) error {
 
 func (s *socksServer) handle(c net.Conn) {
 	defer c.Close()
+	if s.maxConns > 0 {
+		if n := atomic.AddInt32(&s.active, 1); n > s.maxConns {
+			atomic.AddInt32(&s.active, -1)
+			log.Printf("[socks5] 并发连接达到上限 %d，拒绝 %s", s.maxConns, c.RemoteAddr())
+			if s.handshakeTimeout > 0 {
+				c.SetDeadline(time.Now().Add(s.handshakeTimeout))
+			}
+			var hdr [2]byte
+			if _, err := io.ReadFull(c, hdr[:]); err == nil && hdr[0] == 5 {
+				c.Write([]byte{5, 0xFF})
+			}
+			return
+		}
+		defer atomic.AddInt32(&s.active, -1)
+	}
 	if s.handshakeTimeout > 0 {
 		c.SetDeadline(time.Now().Add(s.handshakeTimeout))
 	}
@@ -1143,6 +1215,10 @@ func (s *socksServer) handle(c net.Conn) {
 		// REP=0x05 连接被拒绝
 		c.Write([]byte{5, 0x05, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
+	}
+	if s.pool != nil {
+		s.pool.trackTunnel(up)
+		defer s.pool.untrackTunnel(up)
 	}
 	defer up.Close()
 	c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -1247,7 +1323,44 @@ func (s *socksServer) readRequest(c net.Conn) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(pb[:])))), nil
 }
 
+// relayIdleTimeout 整条连接「双向都无数据」超过该时长即回收：
+// 上游节点被墙/静默丢弃后，老连接不会再收到任何字节，及时释放 fd 并让客户端重连。
+var relayIdleTimeout = 10 * time.Minute
+
+// activityConn 在每次成功读写时刷新活动时间（用于整连接空闲判定）。
+type activityConn struct {
+	net.Conn
+	last *int64
+}
+
+func (c *activityConn) touch(n int) {
+	if n > 0 {
+		atomic.StoreInt64(c.last, time.Now().UnixNano())
+	}
+}
+
+func (c *activityConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.touch(n)
+	return n, err
+}
+
+func (c *activityConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.touch(n)
+	return n, err
+}
+
+func (c *activityConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 func relay(a, b net.Conn) {
+	var last int64
+	atomic.StoreInt64(&last, time.Now().UnixNano())
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
 		io.Copy(dst, src)
@@ -1256,10 +1369,27 @@ func relay(a, b net.Conn) {
 		}
 		done <- struct{}{}
 	}
-	go cp(a, b)
-	go cp(b, a)
-	<-done
-	<-done
+	go cp(&activityConn{Conn: a, last: &last}, &activityConn{Conn: b, last: &last})
+	go cp(&activityConn{Conn: b, last: &last}, &activityConn{Conn: a, last: &last})
+	interval := relayIdleTimeout / 20
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for finished := 0; finished < 2; {
+		select {
+		case <-done:
+			finished++
+		case <-ticker.C:
+			if time.Since(time.Unix(0, atomic.LoadInt64(&last))) > relayIdleTimeout {
+				log.Printf("[relay] 空闲 %s 无数据，回收连接", relayIdleTimeout)
+				a.Close()
+				b.Close()
+				return
+			}
+		}
+	}
 }
 
 // ---------------------------------------------------------------- main
@@ -1388,6 +1518,7 @@ func main() {
 		dial:             p.dialTunnel,
 		handshakeTimeout: 15 * time.Second,
 		dialTimeout:      25 * time.Second,
+		maxConns:         256,
 	}
 	if *auth != "" {
 		u, pw, ok := strings.Cut(*auth, ":")
