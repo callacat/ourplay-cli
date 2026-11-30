@@ -158,6 +158,10 @@ adb shell wm dismiss-keyguard || true
 say "install APK"
 adb install -r "$APK" || fail "APK 安装失败"
 
+# 预授权通知权限：Android 13+ 首次启动会弹系统授权框（GrantPermissionsActivity），
+# 挡住主界面 uiautomator 断言。壳首次进入也会自行申请，这里只是在 CI 里预置。
+adb shell "pm grant $PKG android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1 || true
+
 # 预置 Doze 白名单：否则点「连接」后 MainActivity 会拉起电池优化引导页，
 # 该页落在同一 task 栈顶，后续 uiautomator 点不到「连接」。
 adb shell "dumpsys deviceidle whitelist +$PKG" >/dev/null 2>&1 || true
