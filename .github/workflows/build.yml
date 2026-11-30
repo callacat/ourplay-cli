@@ -197,12 +197,17 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v3
+      - name: Unit tests (version compare)
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         working-directory: android
         env:
           V_NAME: ${{ steps.version.outputs.name }}
           V_CODE: ${{ steps.version.outputs.code }}
-        run: ./gradlew assembleDebug --no-daemon -PversionName="${V_NAME}" -PversionCode="${V_CODE}"
+          # 检查更新的版本源（公开可达的 latest.json）；仓库变量未配置时为空 = 关闭该功能
+          UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+        run: ./gradlew assembleDebug --no-daemon -PversionName="${V_NAME}" -PversionCode="${V_CODE}" -PupdateFeedUrl="${UPDATE_FEED_URL}"
       - name: List APK
         working-directory: android
         run: ls -la app/build/outputs/apk/debug/
@@ -354,10 +359,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
       - name: Assemble APK (tag version)
         working-directory: android
+        env:
+          UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
         run: |
           set -e
           ./gradlew assembleDebug --no-daemon \
-            -PversionName="${GITHUB_REF_NAME#v}" -PversionCode="${GITHUB_RUN_NUMBER}"
+            -PversionName="${GITHUB_REF_NAME#v}" -PversionCode="${GITHUB_RUN_NUMBER}" \
+            -PupdateFeedUrl="${UPDATE_FEED_URL}"
       - name: SHA256 APK
         run: |
           set -e
