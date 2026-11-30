@@ -62,7 +62,20 @@ func TestCollectNodesFindsNested(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("收到 %d 个节点，期望 2: %+v", len(got), got)
 	}
-	if got[0].Region != "hk" || got[1].Host != "5.6.7.8" || got[1].Port != 443 {
-		t.Fatalf("节点解析错误: %+v", got)
+	// collectNodes 递归遍历 map，顺序随机（Go map 迭代顺序不确定）——按内容断言，不按下标。
+	var hk, us *node
+	for i := range got {
+		switch got[i].Host {
+		case "1.2.3.4":
+			hk = &got[i]
+		case "5.6.7.8":
+			us = &got[i]
+		}
+	}
+	if hk == nil || hk.Region != "hk" || hk.Port != 30001 {
+		t.Fatalf("hk 节点解析错误: %+v", got)
+	}
+	if us == nil || us.Port != 443 || us.Region != "us" {
+		t.Fatalf("us 节点解析错误: %+v", got)
 	}
 }
