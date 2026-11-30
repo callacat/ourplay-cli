@@ -169,7 +169,15 @@ say "UI 硬门：设置入口卡片 ≥48dp + 点击进入分应用页/外观对
 DENSITY=$(adb shell wm density 2>/dev/null | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | head -1)
 [ -z "$DENSITY" ] && DENSITY=420
 echo "density=${DENSITY}dpi"
-check_entry_rows "$SHOTS/main-dark.xml" "$DENSITY" || fail "设置入口卡片触控目标 <48dp 或不可点击"
+# 小屏（如 AVD 320x640dp）首屏放不下两张卡片，外层 ScrollView 本来就允许滚动：
+# 先滚到底部再断言完整节点，避免把「被屏幕裁掉」误判成「卡片高度不够」。
+adb shell input swipe 300 450 300 150 300
+sleep 1
+adb shell uiautomator dump /sdcard/ui_scrolled.xml >/dev/null 2>&1
+adb pull /sdcard/ui_scrolled.xml "$SHOTS/main-dark-scrolled.xml" >/dev/null 2>&1
+adb exec-out screencap -p > "$SHOTS/main-dark-scrolled.png" 2>/dev/null
+echo "screenshot: $SHOTS/main-dark-scrolled.png ($(stat -c%s "$SHOTS/main-dark-scrolled.png" 2>/dev/null || echo 0) bytes)"
+check_entry_rows "$SHOTS/main-dark-scrolled.xml" "$DENSITY" || fail "设置入口卡片触控目标 <48dp 或不可点击"
 
 if tap_via_uiautomator ui_perapp.xml "分应用代理"; then
     if wait_ui_text ui_perapp2.xml "仅选中应用走 VPN"; then
