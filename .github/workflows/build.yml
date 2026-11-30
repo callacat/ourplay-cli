@@ -71,13 +71,8 @@ jobs:
           build windows arm64 ourplay-cli-windows-arm64.exe
           build darwin  amd64 ourplay-cli-darwin-amd64
           build darwin  arm64 ourplay-cli-darwin-arm64
-      - name: Upload binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
+      # 不上传 binaries artifact：6 平台产物 ~40MB/次会迅速吃满账户 Actions 存储配额；
+      # 产物只走 tag Release（release assets 不占 artifact 配额），这里只验证可编译。
 
   android:
     needs: [vet, build]
@@ -183,7 +178,7 @@ jobs:
           name: app-debug-apk
           path: android/app/build/outputs/apk/debug/ourplay-*-debug.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   android-emulator:
     # 硬门：装机 → VpnService 授权 → tun0/native/SOCKS5 → 经 SOCKS5 取真实出口 IP ≠ 直连。
@@ -236,18 +231,60 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Download binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          name: binaries
-          path: dist/
-      - name: Download emulator-validated APK
-        uses: actions/download-artifact@v4
+          go-version: '1.22'
+      - name: Decode debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.OURPLAY_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -e
+          mkdir -p android/keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/keystore/ourplay-debug.jks
+      # release 自建产物（不经 artifact）：库存在 tag 时重新构建，产物直接进 release assets。
+      - name: Cross-build all targets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME#v}"
+          build() {
+            local goos=$1 goarch=$2 out=$3
+            CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch \
+              go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "dist/$out" .
+            sha256sum "dist/$out" | tee "dist/$out.sha256"
+            file "dist/$out"
+          }
+          build linux   amd64 ourplay-cli-linux-amd64
+          build linux   arm64 ourplay-cli-linux-arm64
+          build windows amd64 ourplay-cli-windows-amd64.exe
+          build windows arm64 ourplay-cli-windows-arm64.exe
+          build darwin  amd64 ourplay-cli-darwin-amd64
+          build darwin  arm64 ourplay-cli-darwin-arm64
+      - name: Build libourplay.so (arm64 + x86_64)
+        run: |
+          set -e
+          V="${GITHUB_REF_NAME#v}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$V" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libourplay.so .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$V" \
+            -o android/app/src/main/jniLibs/x86_64/libourplay.so .
+      - uses: actions/setup-java@v4
         with:
-          name: app-debug-apk
-          path: apk/
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Assemble APK (tag version)
+        working-directory: android
+        run: |
+          set -e
+          ./gradlew assembleDebug --no-daemon \
+            -PversionName="${GITHUB_REF_NAME#v}" -PversionCode="${GITHUB_RUN_NUMBER}"
       - name: SHA256 APK
-        run: sha256sum apk/ourplay-*-debug.apk | tee apk/ourplay-apk.sha256
+        run: |
+          set -e
+          mkdir -p apk
+          cp android/app/build/outputs/apk/debug/ourplay-*-debug.apk apk/
+          sha256sum apk/ourplay-*-debug.apk | tee apk/ourplay-apk.sha256
       - name: Create Release
         env:
           GH_TOKEN: ${{ github.token }}
