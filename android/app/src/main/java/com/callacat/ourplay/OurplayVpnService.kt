@@ -11,10 +11,13 @@ import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Log
 import hev.htproxy.TProxyService
 import java.io.File
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /**
  * 薄壳 VpnService：建 TUN → 写 hev yml → libhev-socks5-tunnel 把 TUN 流量
@@ -27,10 +30,17 @@ import java.net.InetAddress
 class OurplayVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
 
+    /** 仅端口模式的内核看门狗：定期探测本机 SOCKS5，连续无响应则重启内核。 */
+    @Volatile
+    private var watchdogRunning = false
+    private var watchdogThread: Thread? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "onStartCommand enter action=${intent?.action}")
         if (intent?.action == ACTION_STOP) {
             // 停止必须自包含：不依赖 onDestroy（实测可能不执行 → tun0 残留）
+            stopCoreWatchdog()
+            releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             teardown()
             OurplayRuntime.stop()
@@ -69,6 +79,7 @@ class OurplayVpnService : VpnService() {
     /** 仅端口模式：只起 Go 内核监听 0.0.0.0:<端口>，不建 TUN、不接管流量。 */
     private fun startPortMode(intent: Intent?): Int {
         val port = ConnMode.port(this)
+        acquireWakeLock()
         startForegroundNotify(port)
         val region = intent?.getStringExtra(EXTRA_REGION)
             ?: prefs().getString(PREF_REGION, "hk")
@@ -85,17 +96,107 @@ class OurplayVpnService : VpnService() {
         if (!started) {
             Log.e(TAG, "core start failed (port mode)")
             sendBroadcast(Intent(ACTION_CORE_FAILED))
+            stopCoreWatchdog()
+            releaseWakeLock()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return START_NOT_STICKY
         }
+        // 屏幕熄灭/省电策略可能冻结进程或让内核假死：看门狗连续 3 次探测失败就重启内核。
+        startCoreWatchdog(port)
         Log.i(TAG, "port mode listening 0.0.0.0:$port region=$region node=${node.ifEmpty { "auto" }}")
         return START_STICKY
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ourplay:port").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            Log.i(TAG, "wake lock acquired")
+        }.onFailure { Log.w(TAG, "wake lock acquire failed: $it") }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+    }
+
+    private fun startCoreWatchdog(port: Int) {
+        stopCoreWatchdog()
+        watchdogRunning = true
+        watchdogThread = Thread({
+            var fails = 0
+            try {
+                while (watchdogRunning) {
+                    Thread.sleep(15_000)
+                    if (!watchdogRunning) break
+                    if (probeCore(port)) {
+                        fails = 0
+                        continue
+                    }
+                    fails++
+                    Log.w(TAG, "core watchdog: 无响应 $fails/3")
+                    if (fails < 3) continue
+                    fails = 0
+                    val region = prefs().getString(PREF_REGION, "hk") ?: "hk"
+                    val node = prefs().getString(PREF_NODE, "").orEmpty()
+                    Log.w(TAG, "core watchdog: 连续无响应，重启内核")
+                    OurplayRuntime.stop()
+                    val ok = OurplayRuntime.start(
+                        this,
+                        region,
+                        node,
+                        listen = ConnMode.listenAddr(this),
+                        auth = ConnMode.auth(this),
+                    )
+                    Log.w(TAG, "core watchdog: 重启${if (ok) "成功" else "失败"}")
+                }
+            } catch (_: InterruptedException) {
+                // 正常停止
+            }
+        }, "ourplay-core-watchdog").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopCoreWatchdog() {
+        watchdogRunning = false
+        watchdogThread?.interrupt()
+        watchdogThread = null
+    }
+
+    /** 只做 SOCKS5 打招呼（不建连目标），能读回 0x05 即说明内核在 accept/响应。 */
+    private fun probeCore(port: Int): Boolean = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 3000)
+            s.soTimeout = 3000
+            s.getOutputStream().apply {
+                write(byteArrayOf(5, 2, 0, 2))
+                flush()
+            }
+            val b = ByteArray(2)
+            var got = 0
+            while (got < 2) {
+                val r = s.getInputStream().read(b, got, 2 - got)
+                if (r < 0) return false
+                got += r
+            }
+            b[0].toInt() == 5
+        }
+    } catch (_: Throwable) {
+        false
     }
 
     /** 用户在系统状态栏/设置里断开 VPN 时回调，必须自包含收尾。 */
     override fun onRevoke() {
         Log.i(TAG, "onRevoke: vpn revoked by system/user")
+        stopCoreWatchdog()
+        releaseWakeLock()
         teardown()
         OurplayRuntime.stop()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -109,6 +210,8 @@ class OurplayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopCoreWatchdog()
+        releaseWakeLock()
         stopForeground(true)
         teardown()
         OurplayRuntime.stop()
@@ -289,6 +392,9 @@ class OurplayVpnService : VpnService() {
 
         private const val DNS_PRIMARY = "223.5.5.5"
         private const val DNS_FALLBACK = "1.1.1.1"
+
+        /** 仅端口模式的 CPU 唤醒锁：防止息屏/省电策略冻结内核导致「端口在听但不响应」。 */
+        private var wakeLock: PowerManager.WakeLock? = null
 
         const val ACTION_VPN_CONFLICT = "com.callacat.ourplay.action.VPN_CONFLICT"
         const val ACTION_VPN_REVOKED = "com.callacat.ourplay.action.VPN_REVOKED"

@@ -114,6 +114,8 @@ object OurplayRuntime {
             // Android 无 /etc/resolv.conf：纯 Go 解析器会退到 [::1]:53 被拒。
             // 注入可达 DNS（核心 resolver.go 读取），进程已 addDisallowedApplication，可直连。
             environment()["OURPLAY_DNS"] = "223.5.5.5:53"
+            // 父进程（本 App）被杀后内核不得留成孤儿占着端口不响应：核心检测到被收养即自退。
+            environment()["OURPLAY_PARENT_WATCH"] = "1"
         }
         val started = runCatching { pb.start() }
             .onFailure { Log.e(TAG, "ProcessBuilder.start failed: $it", it) }
@@ -133,7 +135,11 @@ object OurplayRuntime {
         process = null
         _running.value = false
         _core.value = CoreStatus()
-        runCatching { p?.destroy() }
+        runCatching {
+            p?.destroy()
+            // SIGTERM 不退出时补刀，避免旧内核活着占住监听端口。
+            if (p != null && !p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
         killStale()
         lastLog = "stopped"
         Log.i(TAG, lastLog)

@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // 抓包实测向量：23:34:16 从 ourplay-gw 发往 zsApiServer 的真实请求参数。
@@ -200,5 +204,62 @@ func TestDefaultListenByOS(t *testing.T) {
 	}
 	if got := defaultListen(); got != want {
 		t.Fatalf("defaultListen()=%s，期望 %s（GOOS=%s）", got, want, runtime.GOOS)
+	}
+}
+
+// 建连（dial）超过总预算时必须尽快回 REP 错误，且不影响后续连接被 accept——
+// 这是「端口还在 LISTEN 但客户端全部卡死」的回归门。
+func TestSocksDialTimeoutDoesNotWedgeServer(t *testing.T) {
+	srv := &socksServer{
+		handshakeTimeout: time.Second,
+		dialTimeout:      200 * time.Millisecond,
+		dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go srv.serve(ln)
+	addr := ln.Addr().String()
+
+	connect := func() byte {
+		c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		c.Write([]byte{5, 1, 0})
+		hello := make([]byte, 2)
+		if _, err := io.ReadFull(c, hello); err != nil {
+			t.Fatalf("greeting 无响应: %v", err)
+		}
+		if hello[0] != 5 || hello[1] != 0 {
+			t.Fatalf("greeting 回复异常: %v", hello)
+		}
+		host := "example.com"
+		req := append([]byte{5, 1, 0, 3, byte(len(host))}, []byte(host)...)
+		req = append(req, 0, 80)
+		c.Write(req)
+		rep := make([]byte, 4)
+		if _, err := io.ReadFull(c, rep); err != nil {
+			t.Fatalf("CONNECT 回复超时: %v", err)
+		}
+		return rep[1]
+	}
+
+	start := time.Now()
+	if rep := connect(); rep == 0 {
+		t.Fatal("dial 超时应回非 0 REP")
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("CONNECT 失败回复耗时 %v，期望 ≤2s（总预算失效）", took)
+	}
+	if rep := connect(); rep == 0 {
+		t.Fatal("第二次连接仍应被 accept 并回非 0 REP")
 	}
 }

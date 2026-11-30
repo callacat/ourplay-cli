@@ -1073,20 +1073,42 @@ type socksServer struct {
 	user   string
 	pass   string
 	logger bool
+	// dial 建隧道（测试可注入）；为 nil 时用 pool.dialTunnel。
+	dial func(context.Context, string) (net.Conn, error)
+	// 握手+请求读取的总时限、单次 CONNECT 建连总时限；0 = 不限。
+	handshakeTimeout time.Duration
+	dialTimeout      time.Duration
 }
 
 func (s *socksServer) serve(ln net.Listener) error {
+	var backoff time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			// 临时错误（fd 耗尽、连接在 accept 前被重置等）不能让整个服务退出：
+			// 否则表现为「端口还在 LISTEN 但再也不接受连接」。
+			if backoff == 0 {
+				backoff = 50 * time.Millisecond
+			} else if backoff < 2*time.Second {
+				backoff *= 2
+			}
+			log.Printf("[socks5] accept 失败（%v），%s 后重试", err, backoff)
+			time.Sleep(backoff)
+			continue
 		}
+		backoff = 0
 		go s.handle(c)
 	}
 }
 
 func (s *socksServer) handle(c net.Conn) {
 	defer c.Close()
+	if s.handshakeTimeout > 0 {
+		c.SetDeadline(time.Now().Add(s.handshakeTimeout))
+	}
 	if err := s.handshake(c); err != nil {
 		if s.logger {
 			log.Printf("[socks5] %s 握手失败: %v", c.RemoteAddr(), err)
@@ -1100,7 +1122,22 @@ func (s *socksServer) handle(c net.Conn) {
 		}
 		return
 	}
-	up, err := s.pool.dialTunnel(context.Background(), target)
+	if s.handshakeTimeout > 0 {
+		c.SetDeadline(time.Time{})
+	}
+	// 建连必须有总预算：节点短租约/整批抖动时逐个候选 10s 会拖到分钟级，
+	// 客户端只看到「卡死」。超时即回 REP=0x05，把失败尽快还给客户端。
+	ctx := context.Background()
+	cancel := func() {}
+	if s.dialTimeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, s.dialTimeout)
+	}
+	defer cancel()
+	dial := s.dial
+	if dial == nil {
+		dial = s.pool.dialTunnel
+	}
+	up, err := dial(ctx, target)
 	if err != nil {
 		log.Printf("[socks5] CONNECT %s 失败: %v", target, err)
 		// REP=0x05 连接被拒绝
@@ -1250,6 +1287,19 @@ func listenIsLoopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// watchParent 每 5s 检查父进程是否变化（被 init/subreaper 收养），变了就退出。
+func watchParent() {
+	parent := os.Getppid()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		if p := os.Getppid(); p != parent || p <= 1 {
+			log.Printf("[parent] 父进程已退出（%d→%d），内核退出释放端口", parent, p)
+			os.Exit(0)
+		}
+	}
+}
+
 func main() {
 	var (
 		listen   = flag.String("listen", defaultListen(), "SOCKS5 监听地址（Windows 默认 0.0.0.0:1080，非本机监听必须配 -auth）")
@@ -1270,6 +1320,12 @@ func main() {
 	if *ver {
 		fmt.Println("ourplay-cli", version)
 		return
+	}
+
+	// Android 壳注入：内核由 App 进程创建，父进程被系统杀掉后内核会成孤儿并继续占住
+	// 监听端口（表现为「端口在听但没有任何响应」）。检测到被收养即自退释放端口。
+	if os.Getenv("OURPLAY_PARENT_WATCH") == "1" {
+		go watchParent()
 	}
 
 	p := newPool(*pkg, *region, *nodePin, *nodeFile)
@@ -1326,7 +1382,13 @@ func main() {
 		log.Printf("ourplay-cli %s 节点 %s region=%s isp=%s", version, n.addr(), n.Region, n.ISP)
 	}
 
-	srv := &socksServer{pool: p, logger: *verbose}
+	srv := &socksServer{
+		pool:             p,
+		logger:           *verbose,
+		dial:             p.dialTunnel,
+		handshakeTimeout: 15 * time.Second,
+		dialTimeout:      25 * time.Second,
+	}
 	if *auth != "" {
 		u, pw, ok := strings.Cut(*auth, ":")
 		if !ok {
