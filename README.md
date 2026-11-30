@@ -78,7 +78,9 @@ done
 - **检查更新**：首页版本号可点，有新版本显示 `v旧 → v新` 并可跳转下载；
   版本源由构建期 `-PupdateFeedUrl=<URL>` 注入（`BuildConfig.UPDATE_FEED_URL`），
   支持 GitHub Release API JSON（`tag_name`/`html_url`）或自定义 `{"version","url"}` 清单；
-  3s 超时、失败静默、成功缓存 6h。**私有仓的 Release API 匿名不可读，需指向公开可达的版本源；未配置则关闭该功能**
+  3s 超时、失败静默、成功缓存 6h。未配置则关闭该功能。
+  本仓公开后 CI 在 ci-latest 附带 `ourplay-version.json`，仓库变量 `UPDATE_FEED_URL` 指向该资产的下载地址
+  （`https://github.com/callacat/ourplay-cli/releases/download/ci-latest/ourplay-version.json`）
 - DNS 走底层网络直连（隧道仅 TCP，UDP 不进 TUN），LAN / CGNAT 网段排除，内网管理面不失联
 - 切换地区 = 重启隧道（Go 进程以新 `-region` 重启）
 

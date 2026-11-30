@@ -252,21 +252,27 @@ jobs:
         run: sha256sum app/build/outputs/apk/debug/ourplay-*-debug.apk
       # GitHub Actions artifact 账户配额已满：改用滚动预览 release 分发 APK
       #（release assets 不占 artifact 配额）。push main 时覆盖 ci-latest，真机测试从这里下载。
+      # 同时发布 ourplay-version.json：App 的检查更新版本源（仓库公开后匿名可读；
+      # 仓库变量 UPDATE_FEED_URL 指向它的下载地址）。
       - name: Publish rolling preview APK (ci-latest)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          V_NAME: ${{ steps.version.outputs.name }}
         run: |
           set -e
           mkdir -p apk
           cp android/app/build/outputs/apk/debug/ourplay-*-debug.apk apk/
           sha256sum apk/ourplay-*-debug.apk | tee apk/ourplay-apk.sha256
+          printf '{"version":"%s","url":"%s"}\n' "$V_NAME" \
+            "https://github.com/${{ github.repository }}/releases/tag/ci-latest" > apk/ourplay-version.json
+          cat apk/ourplay-version.json
           if gh release view ci-latest >/dev/null 2>&1; then
-            gh release upload ci-latest apk/ourplay-*-debug.apk apk/ourplay-apk.sha256 --clobber
+            gh release upload ci-latest apk/ourplay-*-debug.apk apk/ourplay-apk.sha256 apk/ourplay-version.json --clobber
           else
             gh release create ci-latest --prerelease --title "CI 滚动预览构建（非发版）" \
               --notes "每次 main 推送自动覆盖为最新调试 APK；正式发布见 v* tag。" \
-              apk/ourplay-*-debug.apk apk/ourplay-apk.sha256
+              apk/ourplay-*-debug.apk apk/ourplay-apk.sha256 apk/ourplay-version.json
           fi
 
       # AVD 硬门与构建同 job（不靠 artifact 传 APK）：装机 → 授权 → tun0/native/SOCKS5
