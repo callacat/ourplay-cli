@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色单页：全局强制暗色，不随系统切换 -->
+    <style name="Theme.Ourplay" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/bg_root</item>
+        <item name="colorPrimary">@color/brand_start</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">@color/bg_root</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="android:statusBarColor">@color/bg_root</item>
+        <item name="android:navigationBarColor">@color/bg_root</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

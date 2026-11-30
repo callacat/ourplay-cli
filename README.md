@@ -64,6 +64,31 @@ for t in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin
 done
 ```
 
+## Android 壳
+
+`android/` 是 Kotlin 薄壳（包名 `com.callacat.ourplay`，应用名「OurPlay 加速」）：
+
+- VpnService 全流量接管（TUN → libhev-socks5-tunnel → 本机 SOCKS5 127.0.0.1:1080）
+- Go 核心以 `jniLibs/<abi>/libourplay.so` 嵌入（nativeLibraryDir exec，绕 Android 10+ SELinux 限制）
+- 单页深色 UI：地区卡片（香港/日本/台湾/美国/韩国）、大圆连接按钮、连接时长、上下行流量、经隧道实测延迟
+- DNS 走底层网络直连（隧道仅 TCP，UDP 不进 TUN），LAN / CGNAT 网段排除，内网管理面不失联
+- 切换地区 = 重启隧道（Go 进程以新 `-region` 重启）
+
+APK 由 CI 构建（artifact `app-debug-apk`），tag 发布时随 Release 附出。
+
+## CI / 发布
+
+`.github/workflows/build.yml`：
+
+1. `vet`：gofmt / go vet / go test / PowerShell 语法
+2. `build`：linux、windows、darwin × amd64/arm64 交叉编译（CGO_ENABLED=0）+ sha256
+3. `android`：嵌入 `libourplay.so`（arm64/x86_64）→ gradle 打包 → 签名/版本三处同源断言
+4. `android-emulator`：AVD 硬门（tun0 / native 进程 / SOCKS5 / 经隧道真实出口 IP ≠ 直连）
+5. tag `v*` → `release`：全部产物 + APK + sha256 发布
+
+调试 APK versionName = `0.1.0-round<CI运行号>`，每次构建递增；签名 keystore 不入库，
+由 CI Secret `OURPLAY_DEBUG_KEYSTORE_B64` 注入，保证跨次构建签名一致（`-r` 覆盖升级不卸载）。
+
 ## 已知限制
 
 - **仅 TCP**：服务端 `routeMode=tcp_only` 且未启用 gate 模式，UDP（游戏语音/联机）不可用。

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OurPlay 加速</string>
+    <string name="vpn_notification_channel">ourplay_vpn</string>
+    <string name="vpn_notification_title">OurPlay 加速运行中</string>
+    <string name="vpn_notification_text">全流量经 OurPlay 隧道转发</string>
+
+    <string name="status_idle">未连接</string>
+    <string name="status_connecting">正在连接…</string>
+    <string name="status_connected">已连接</string>
+    <string name="status_error">连接失败</string>
+    <string name="status_conflict">VPN 冲突：其他 VPN 占用中，请关闭后重试</string>
+    <string name="status_revoked">VPN 已被系统断开</string>
+    <string name="status_auth_denied">VpnService 授权被拒</string>
+
+    <string name="region_title">选择加速地区</string>
+    <string name="btn_connect">连接</string>
+    <string name="btn_connecting">连接中</string>
+    <string name="btn_disconnect">断开</string>
+    <string name="session_idle">选择地区后点击连接</string>
+    <string name="session_connected">已连接 · %1$s</string>
+    <string name="traffic_up">↑ %1$s</string>
+    <string name="traffic_down">↓ %1$s</string>
+    <string name="version">v%1$s</string>
+    <string name="latency_ms">%1$d ms</string>
+    <string name="latency_na">—</string>
+    <string name="traffic_zero">0 B</string>
+</resources>

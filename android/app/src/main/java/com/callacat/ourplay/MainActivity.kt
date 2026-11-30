@@ -1,0 +1,470 @@
+package com.callacat.ourplay
+
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.net.Uri
+import android.net.VpnService
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
+import android.view.LayoutInflater
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import hev.htproxy.TProxyService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+
+/**
+ * 单页主界面：顶部状态灯 / 中部地区卡片 / 底部大圆连接按钮 + 时长流量。
+ * 连接 = VpnService 全流量接管 → hev 转发 → ourplay-cli SOCKS5。
+ */
+class MainActivity : AppCompatActivity() {
+    private lateinit var statusDot: View
+    private lateinit var statusText: TextView
+    private lateinit var regionRow: LinearLayout
+    private lateinit var connectButton: FrameLayout
+    private lateinit var connectGlow: FrameLayout
+    private lateinit var connectLabel: TextView
+    private lateinit var connectIcon: ImageView
+    private lateinit var sessionText: TextView
+    private lateinit var durationText: TextView
+    private lateinit var trafficText: TextView
+    private lateinit var versionText: TextView
+
+    private var selectedRegion: Region = Regions.ALL.first()
+    private var wantVpn = false
+    private var latencyMs: Int? = null
+    private var latencyJob: Job? = null
+    private var pulse: ObjectAnimator? = null
+    private var glowAnim: ObjectAnimator? = null
+
+    private class RegionCard(val region: Region, val root: View, val latency: TextView)
+    private val cards = linkedMapOf<String, RegionCard>()
+
+    private val vpnStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                OurplayVpnService.ACTION_VPN_CONFLICT -> runOnUiThread {
+                    wantVpn = false
+                    render()
+                    Toast.makeText(this@MainActivity, R.string.status_conflict, Toast.LENGTH_LONG).show()
+                }
+                OurplayVpnService.ACTION_VPN_REVOKED -> runOnUiThread {
+                    wantVpn = false
+                    render()
+                    Toast.makeText(this@MainActivity, R.string.status_revoked, Toast.LENGTH_SHORT).show()
+                }
+                OurplayVpnService.ACTION_CORE_FAILED -> runOnUiThread {
+                    wantVpn = false
+                    render()
+                    Toast.makeText(this@MainActivity, R.string.status_error, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        statusDot = findViewById(R.id.statusDot)
+        statusText = findViewById(R.id.statusText)
+        regionRow = findViewById(R.id.regionRow)
+        connectButton = findViewById(R.id.connectButton)
+        connectGlow = findViewById(R.id.connectGlow)
+        connectLabel = findViewById(R.id.connectLabel)
+        connectIcon = findViewById(R.id.connectIcon)
+        sessionText = findViewById(R.id.sessionText)
+        durationText = findViewById(R.id.durationText)
+        trafficText = findViewById(R.id.trafficText)
+        versionText = findViewById(R.id.versionText)
+
+        versionText.text = getString(R.string.version, BuildConfig.VERSION_NAME.trimStart('v'))
+        selectedRegion = Regions.byCode(prefs().getString(OurplayVpnService.PREF_REGION, null))
+
+        buildRegionCards()
+        connectButton.setOnClickListener {
+            if (wantVpn || OurplayRuntime.running) onStopClicked() else onStartClicked()
+        }
+
+        registerReceiver(
+            vpnStateReceiver,
+            IntentFilter().apply {
+                addAction(OurplayVpnService.ACTION_VPN_CONFLICT)
+                addAction(OurplayVpnService.ACTION_VPN_REVOKED)
+                addAction(OurplayVpnService.ACTION_CORE_FAILED)
+            },
+            Context.RECEIVER_NOT_EXPORTED,
+        )
+
+        lifecycleScope.launch { OurplayRuntime.runningFlow.collect { render() } }
+        lifecycleScope.launch {
+            OurplayRuntime.coreFlow.collect { core ->
+                if (core.ready) restartLatencyPolling() else latencyJob?.cancel()
+                render()
+            }
+        }
+        startTicker()
+        if (OurplayRuntime.running || OurplayVpnService.isRunning) {
+            wantVpn = true
+            render()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (OurplayRuntime.running || OurplayVpnService.isRunning) {
+            wantVpn = true
+        }
+        render()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        latencyJob?.cancel()
+        stopPulse()
+        try { unregisterReceiver(vpnStateReceiver) } catch (_: Throwable) {}
+    }
+
+    private fun prefs() = getSharedPreferences("ourplay", MODE_PRIVATE)
+
+    // ---------------------------------------------------------------- 地区卡片
+
+    private fun buildRegionCards() {
+        regionRow.removeAllViews()
+        cards.clear()
+        val inflater = LayoutInflater.from(this)
+        for (region in Regions.ALL) {
+            val v = inflater.inflate(R.layout.item_region, regionRow, false)
+            v.findViewById<TextView>(R.id.regionFlag).text = region.flag
+            v.findViewById<TextView>(R.id.regionName).text = region.name
+            val latency = v.findViewById<TextView>(R.id.regionLatency)
+            v.setOnClickListener { onRegionClicked(region) }
+            regionRow.addView(v)
+            cards[region.code] = RegionCard(region, v, latency)
+        }
+        renderCards()
+    }
+
+    private fun onRegionClicked(region: Region) {
+        if (selectedRegion.code == region.code) return
+        selectedRegion = region
+        prefs().edit().putString(OurplayVpnService.PREF_REGION, region.code).apply()
+        latencyMs = null
+        render()
+        if (wantVpn) {
+            // 切换地区 = 重建隧道（Go 进程重启带新 -region）
+            Log.i(TAG, "region switch -> restart tunnel: ${region.code}")
+            onStopClicked()
+            lifecycleScope.launch {
+                delay(500)
+                onStartClicked()
+            }
+        }
+    }
+
+    private fun renderCards() {
+        val core = OurplayRuntime.coreFlow.value
+        for ((code, card) in cards) {
+            val selected = code == selectedRegion.code
+            card.root.setBackgroundResource(
+                if (selected) R.drawable.bg_card_selected else R.drawable.bg_card,
+            )
+            card.root.alpha = if (selected) 1f else 0.72f
+            val ms = if (selected && core.ready) latencyMs else null
+            card.latency.text = if (ms != null) {
+                getString(R.string.latency_ms, ms)
+            } else {
+                getString(R.string.latency_na)
+            }
+            card.latency.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    when {
+                        ms == null -> R.color.text_tertiary
+                        ms <= 80 -> R.color.state_connected
+                        ms <= 180 -> R.color.state_connecting
+                        else -> R.color.state_error
+                    },
+                ),
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- 状态渲染
+
+    private fun render() {
+        if (!::statusDot.isInitialized) return
+        val core = OurplayRuntime.coreFlow.value
+        val running = OurplayRuntime.running
+        val connected = wantVpn && running && core.ready
+        val connecting = wantVpn && !connected
+
+        val dotColor = when {
+            connected -> R.color.state_connected
+            connecting -> R.color.state_connecting
+            else -> R.color.state_idle
+        }
+        statusDot.backgroundTintList =
+            ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
+        statusText.setText(
+            when {
+                connected -> R.string.status_connected
+                connecting -> R.string.status_connecting
+                else -> R.string.status_idle
+            },
+        )
+        statusText.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (connected) R.color.state_connected else R.color.text_secondary,
+            ),
+        )
+
+        when {
+            connected -> {
+                connectButton.setBackgroundResource(R.drawable.bg_btn_connected)
+                connectLabel.setText(R.string.btn_disconnect)
+                connectLabel.setTextColor(ContextCompat.getColor(this, R.color.state_connected))
+                connectIcon.setColorFilter(ContextCompat.getColor(this, R.color.state_connected))
+                stopPulse()
+            }
+            connecting -> {
+                connectButton.setBackgroundResource(R.drawable.bg_btn_gradient)
+                connectLabel.setText(R.string.btn_connecting)
+                connectLabel.setTextColor(Color.WHITE)
+                connectIcon.setColorFilter(Color.WHITE)
+                startPulse()
+            }
+            else -> {
+                connectButton.setBackgroundResource(R.drawable.bg_btn_gradient)
+                connectLabel.setText(R.string.btn_connect)
+                connectLabel.setTextColor(Color.WHITE)
+                connectIcon.setColorFilter(Color.WHITE)
+                stopPulse()
+            }
+        }
+
+        sessionText.text = when {
+            connected -> {
+                val region = if (core.region.isNotBlank()) Regions.byCode(core.region).name else selectedRegion.name
+                getString(R.string.session_connected, region)
+            }
+            connecting -> getString(R.string.status_connecting)
+            else -> getString(R.string.session_idle)
+        }
+        renderCards()
+    }
+
+    // ---------------------------------------------------------------- 动效
+
+    private fun startPulse() {
+        if (pulse?.isStarted == true) return
+        pulse = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.05f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.05f),
+        ).apply {
+            duration = 900
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+        glowAnim = ObjectAnimator.ofFloat(connectGlow, View.ALPHA, 0.18f, 0.5f).apply {
+            duration = 1100
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun stopPulse() {
+        pulse?.cancel()
+        pulse = null
+        glowAnim?.cancel()
+        glowAnim = null
+        connectButton.scaleX = 1f
+        connectButton.scaleY = 1f
+        connectGlow.alpha = 0.22f
+    }
+
+    // ---------------------------------------------------------------- 计时 / 流量 / 延迟
+
+    private fun startTicker() {
+        lifecycleScope.launch {
+            while (isActive) {
+                val core = OurplayRuntime.coreFlow.value
+                if (core.ready && core.since > 0L) {
+                    val secs = (System.currentTimeMillis() - core.since) / 1000
+                    durationText.text = String.format(
+                        Locale.US, "%02d:%02d:%02d", secs / 3600, (secs % 3600) / 60, secs % 60,
+                    )
+                    val t = readTraffic()
+                    trafficText.text = if (t != null) {
+                        "↑ ${fmtBytes(t.first)}   ↓ ${fmtBytes(t.second)}"
+                    } else {
+                        "↑ 0 B   ↓ 0 B"
+                    }
+                } else {
+                    durationText.text = "00:00:00"
+                    trafficText.text = "↑ 0 B   ↓ 0 B"
+                }
+                delay(1000)
+            }
+        }
+    }
+
+    /** hev JNI 统计：[tx_packets, rx_packets, tx_bytes, rx_bytes]（hev 2.20 实现）。 */
+    private fun readTraffic(): Pair<Long, Long>? = try {
+        val stats = TProxyService.TProxyGetStats()
+        if (stats != null && stats.size >= 4) Pair(stats[2], stats[3]) else null
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun fmtBytes(b: Long): String = when {
+        b < 1024 -> "$b B"
+        b < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", b / 1024.0)
+        b < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", b / 1048576.0)
+        else -> String.format(Locale.US, "%.2f GB", b / 1073741824.0)
+    }
+
+    private fun restartLatencyPolling() {
+        latencyJob?.cancel()
+        latencyJob = lifecycleScope.launch {
+            while (isActive) {
+                val ms = withContext(Dispatchers.IO) { measureLatency() }
+                if (ms != null) {
+                    latencyMs = ms
+                    renderCards()
+                }
+                delay(8000)
+            }
+        }
+    }
+
+    /** 经本机 SOCKS5 CONNECT 一次 gstatic:443，测端到端建连 RTT。 */
+    private fun measureLatency(): Int? {
+        val started = System.nanoTime()
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", 1080), 3000)
+                s.soTimeout = 8000
+                val out = s.getOutputStream()
+                val inp = s.getInputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val hello = ByteArray(2)
+                var got = 0
+                while (got < 2) {
+                    val r = inp.read(hello, got, 2 - got)
+                    if (r < 0) return null
+                    got += r
+                }
+                if (hello[0].toInt() != 5 || hello[1].toInt() != 0) return null
+                val host = "www.gstatic.com"
+                val req = byteArrayOf(
+                    0x05, 0x01, 0x00, 0x03, host.length.toByte(),
+                ) + host.toByteArray(Charsets.US_ASCII) + byteArrayOf(0x01, 0xBB.toByte())
+                out.write(req)
+                out.flush()
+                val resp = ByteArray(4)
+                got = 0
+                while (got < 4) {
+                    val r = inp.read(resp, got, 4 - got)
+                    if (r < 0) return null
+                    got += r
+                }
+                if (resp[1].toInt() != 0) return null
+                ((System.nanoTime() - started) / 1_000_000).toInt()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // ---------------------------------------------------------------- 连接控制
+
+    private fun onStartClicked() {
+        val intent: Intent? = VpnService.prepare(this)
+        wantVpn = true
+        render()
+        if (intent != null) {
+            startActivityForResult(intent, REQ_VPN)
+        } else {
+            startVpn()
+        }
+    }
+
+    private fun startVpn() {
+        OurplayVpnService.start(this, selectedRegion.code)
+        // 授权弹窗之后才引导电池白名单，避免两层对话框叠加
+        if (!isIgnoringBatteryOptimizations()) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }.onFailure { Log.w(TAG, "battery exemption request failed: $it") }
+        }
+    }
+
+    private fun onStopClicked() {
+        wantVpn = false
+        OurplayVpnService.stop(this)
+        OurplayRuntime.stop()
+        latencyMs = null
+        render()
+        Log.i(TAG, "user stopped")
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) {
+                wantVpn = true
+                startVpn()
+            } else {
+                wantVpn = false
+                render()
+                Toast.makeText(this, R.string.status_auth_denied, Toast.LENGTH_SHORT).show()
+            }
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean = runCatching {
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    }.getOrDefault(true)
+
+    companion object {
+        private const val TAG = "ourplay-main"
+        private const val REQ_VPN = 1001
+    }
+}

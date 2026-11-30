@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 白色闪电：加速语义 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60.5,26L38,60h12.5l-3,22L70,48H57.5z" />
+</vector>

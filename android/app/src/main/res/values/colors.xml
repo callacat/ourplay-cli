@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_root">#0F1115</color>
+    <color name="bg_card">#1A1D24</color>
+    <color name="bg_card_selected">#1E2431</color>
+    <color name="stroke_card">#262B36</color>
+    <color name="text_primary">#F2F4F8</color>
+    <color name="text_secondary">#8A93A6</color>
+    <color name="text_tertiary">#5A6377</color>
+    <color name="brand_start">#5B8CFF</color>
+    <color name="brand_end">#8B5CF6</color>
+    <color name="state_idle">#6B7280</color>
+    <color name="state_connecting">#F5A524</color>
+    <color name="state_connected">#22C55E</color>
+    <color name="state_error">#F87171</color>
+</resources>

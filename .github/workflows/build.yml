@@ -1,0 +1,272 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: gofmt check
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt issues (non-blocking):"; echo "$out"; fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: PowerShell syntax check (windows/*.ps1)
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem windows/*.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) {
+              $bad = 1
+              Write-Host "FAIL $($_.Name)"
+              $errors | ForEach-Object { Write-Host "  line $($_.Extent.StartLineNumber): $($_.Message)" }
+            } else { Write-Host "OK   $($_.Name)" }
+          }
+          if ($bad) { exit 1 }
+
+  build:
+    needs: vet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Cross-build all targets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ github.ref_name }}"
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            VERSION="dev-${GITHUB_SHA::12}"
+          fi
+          build() {
+            local goos=$1 goarch=$2 out=$3
+            CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch \
+              go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "dist/$out" .
+            sha256sum "dist/$out" | tee "dist/$out.sha256"
+            file "dist/$out"
+          }
+          build linux   amd64 ourplay-cli-linux-amd64
+          build linux   arm64 ourplay-cli-linux-arm64
+          build windows amd64 ourplay-cli-windows-amd64.exe
+          build windows arm64 ourplay-cli-windows-arm64.exe
+          build darwin  amd64 ourplay-cli-darwin-amd64
+          build darwin  arm64 ourplay-cli-darwin-arm64
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    needs: [vet, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      # keystore 不入库：CI 从 Secret 解码固定 debug keystore，保证跨次构建签名一致
+      #（-r 覆盖升级不卸载）。Secret 缺失直接失败，不静默回退到随机签名。
+      - name: Decode debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.OURPLAY_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -e
+          if [ -z "${KEYSTORE_B64:-}" ]; then echo "FATAL: 缺少 Secret OURPLAY_DEBUG_KEYSTORE_B64"; exit 1; fi
+          mkdir -p android/keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/keystore/ourplay-debug.jks
+          keytool -list -v -keystore android/keystore/ourplay-debug.jks -storepass android | grep -E 'Alias name|SHA256:'
+      # 版本号单源：versionName/versionCode 由这里产出，后面的 gradle、文件名断言、
+      # 首页 BuildConfig 全部读它。调试构建 versionName=0.1.0-round<N>（每次 +1），
+      # tag 发布沿用 tag 名。
+      - name: Compute version (single source)
+        id: version
+        run: |
+          set -e
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF_NAME#v}"
+          else
+            NAME="0.1.0-round${GITHUB_RUN_NUMBER}"
+          fi
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "versionName=${NAME} versionCode=${GITHUB_RUN_NUMBER}"
+      - name: Build libourplay.so (arm64 + x86_64)
+        env:
+          V: ${{ steps.version.outputs.name }}
+        run: |
+          set -e
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=$V" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libourplay.so .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$V" \
+            -o android/app/src/main/jniLibs/x86_64/libourplay.so .
+          for f in android/app/src/main/jniLibs/*/*.so; do sha256sum "$f"; done
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Assemble debug APK
+        working-directory: android
+        env:
+          V_NAME: ${{ steps.version.outputs.name }}
+          V_CODE: ${{ steps.version.outputs.code }}
+        run: ./gradlew assembleDebug --no-daemon -PversionName="${V_NAME}" -PversionCode="${V_CODE}"
+      - name: List APK
+        working-directory: android
+        run: ls -la app/build/outputs/apk/debug/
+      - name: Verify signing + version three-way consistency
+        working-directory: android
+        env:
+          EXPECT_NAME: ${{ steps.version.outputs.name }}
+          EXPECT_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -e
+          APK=$(ls app/build/outputs/apk/debug/ourplay-*-debug.apk)
+          echo "apk file             : $APK"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK"
+          GOT=$("$BT/apksigner" verify --print-certs "$APK" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 \
+            | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          EXPECTED=$(keytool -list -v -keystore keystore/ourplay-debug.jks -storepass android \
+            | sed -n 's/.*SHA256: //p' | head -1 \
+            | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          echo "apk cert SHA-256     : $GOT"
+          echo "keystore cert SHA-256: $EXPECTED"
+          [ -n "$GOT" ] && [ "$GOT" = "$EXPECTED" ] || { echo "FATAL: APK 签名与 Secret 注入的 keystore 不一致"; exit 1; }
+
+          VN=$("$BT/aapt" dump badging "$APK" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")
+          VC=$("$BT/aapt" dump badging "$APK" | sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p")
+          echo "apk versionName      : $VN (expect $EXPECT_NAME)"
+          echo "apk versionCode      : $VC (expect $EXPECT_CODE)"
+          case "$APK" in
+            *"ourplay-${EXPECT_NAME}-debug.apk") echo "OK: 文件名含 versionName" ;;
+            *) echo "FATAL: APK 文件名与 versionName 不同源（$APK）"; exit 1 ;;
+          esac
+          [ "$VN" = "$EXPECT_NAME" ] || { echo "FATAL: aapt versionName '$VN' != '$EXPECT_NAME'"; exit 1; }
+          [ "$VC" = "$EXPECT_CODE" ] || { echo "FATAL: aapt versionCode '$VC' != '$EXPECT_CODE'"; exit 1; }
+          BC=$(find app/build/generated -name BuildConfig.java -path '*debug*' | head -1)
+          grep -q "VERSION_NAME = \"${EXPECT_NAME}\"" "$BC" \
+            || { echo "FATAL: 首页 BuildConfig.VERSION_NAME 与单源不一致：$(grep VERSION_NAME "$BC")"; exit 1; }
+          echo "OK: 文件名 / versionName / 首页 BuildConfig 三处同源"
+      - name: SHA256 APK
+        working-directory: android
+        run: sha256sum app/build/outputs/apk/debug/ourplay-*-debug.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/ourplay-*-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  android-emulator:
+    # 硬门：装机 → VpnService 授权 → tun0/native/SOCKS5 → 经 SOCKS5 取真实出口 IP ≠ 直连。
+    needs: [android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gate logic self-test
+        working-directory: android
+        run: bash test-avd-verify.sh
+      - name: Download APK built by android job
+        uses: actions/download-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/
+      - name: Enable KVM
+        run: |
+          set -e
+          grep -qE '(vmx|svm)' /proc/cpuinfo
+          sudo chown $USER /dev/kvm
+      - name: Run AVD (API 34 / x86_64 / google_apis)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 2048M
+          disk-size: 2048M
+          force-avd-creation: false
+          emulator-options: -no-window -no-boot-anim -noaudio -no-snapshot -gpu swiftshader_indirect
+          disable-animations: true
+          working-directory: android
+          script: |
+            set -e
+            chmod +x avd-verify.sh
+            bash avd-verify.sh
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: android/screenshots
+          retention-days: 7
+
+  release:
+    needs: [build, android, android-emulator]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+      - name: Download emulator-validated APK
+        uses: actions/download-artifact@v4
+        with:
+          name: app-debug-apk
+          path: apk/
+      - name: SHA256 APK
+        run: sha256sum apk/ourplay-*-debug.apk | tee apk/ourplay-apk.sha256
+      - name: Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="${{ github.ref_name }}"
+          {
+            echo "ourplay-cli $TAG"
+            echo ""
+            echo "- 纯 Go stdlib，零第三方依赖，CGO_ENABLED=0 静态构建"
+            echo "- 6 平台：linux/windows/darwin × amd64/arm64（sha256 随附）"
+            echo "- Android 薄壳 APK（Kotlin + VpnService + libhev-socks5-tunnel + libourplay.so）"
+            echo "- Windows: 双击 ourplay-cli-windows-amd64.exe 后运行 windows/set-proxy.ps1 一键系统代理"
+            echo "- 已知限制：仅 TCP（服务端 routeMode=tcp_only），UDP 不通"
+          } > /tmp/release_notes.txt
+          gh release create "$TAG" \
+            --title "ourplay-cli $TAG" \
+            --notes-file /tmp/release_notes.txt \
+            dist/* \
+            windows/set-proxy.ps1 \
+            apk/ourplay-*-debug.apk \
+            apk/ourplay-apk.sha256

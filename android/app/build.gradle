@@ -1,0 +1,98 @@
+apply plugin: 'com.android.application'
+apply plugin: 'kotlin-android'
+
+// 版本号单源：versionName / versionCode 由 CI 注入（build.yml「Compute version」），
+// 本地无参构建走 local 兜底。文件名 / versionName / 首页 BuildConfig.VERSION_NAME 同源。
+def localVersionName = project.hasProperty('versionName')
+        ? project.property('versionName').toString()
+        : '0.1.0-local'
+def ciVersionCode = project.hasProperty('versionCode')
+        ? project.property('versionCode').toInteger()
+        : 1
+
+android {
+    namespace 'com.callacat.ourplay'
+    compileSdk 34
+    buildFeatures {
+        buildConfig true
+    }
+
+    defaultConfig {
+        applicationId 'com.callacat.ourplay'
+        minSdk 33
+        targetSdk 34
+        versionCode ciVersionCode
+        versionName localVersionName
+        // Go 二进制走 jniLibs 而非 assets：Android 10+ SELinux 禁止 untrusted_app
+        // exec app_data_file，但允许 nativeLibraryDir（v2rayNG/Termux 同款姿势）。
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    aaptOptions {
+        noCompress 'libourplay.so', 'libhev-socks5-tunnel.so'
+    }
+
+    packaging {
+        jniLibs {
+            // AGP 8.x 必须显式开启，否则非标准 JNI .so 不会被抽取到 nativeLibraryDir
+            useLegacyPackaging = true
+        }
+    }
+
+    signingConfigs {
+        debug {
+            // 固定 debug keystore：跨次 CI 构建签名一致，-r 覆盖升级不卸载。
+            // 仓库不含密钥（keystore/.gitignore），CI 从 Secret 解码；本地缺失时
+            // 回退 AGP 默认 ~/.android/debug.keystore（仅本机调试用）。
+            def ks = rootProject.file('keystore/ourplay-debug.jks')
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.debug
+            buildConfigField "String", "VERSION_NAME", "\"${localVersionName}\""
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            buildConfigField "String", "VERSION_NAME", "\"${localVersionName}\""
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            outputFileName = "ourplay-${localVersionName}-${variant.buildType.name}.apk"
+        }
+    }
+}
+
+dependencies {
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"
+    implementation "androidx.annotation:annotation:1.7.0"
+    implementation "androidx.core:core-ktx:1.13.1"
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
+    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.7.0"
+    implementation "androidx.appcompat:appcompat:1.6.1"
+    implementation "androidx.activity:activity-ktx:1.8.2"
+    implementation "com.google.android.material:material:1.12.0"
+}
