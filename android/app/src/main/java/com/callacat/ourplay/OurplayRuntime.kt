@@ -89,7 +89,7 @@ object OurplayRuntime {
         _core.value = CoreStatus()
         _running.value = true
         Thread({ drainLog(started) }, "ourplay-log").apply { isDaemon = true }.start()
-        lastLog = "started pid=${runCatching { started.pid() }.getOrDefault(-1)} region=$region"
+        lastLog = "started region=$region"
         Log.i(TAG, lastLog)
         return true
     }
