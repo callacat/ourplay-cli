@@ -26,9 +26,15 @@ NODEPORT=$(cat "$tmp/node_port")
 cat > "$tmp/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 STATE=${FAKE_STATE:-/tmp/__avd_stopped}
-FIXTURE='<?xml version="1.0"?><hierarchy><node text="连接" bounds="[0,0][100,100]"/><node text="OK" bounds="[0,0][100,100]"/></hierarchy>'
+ROW_H=${FAKE_ROW_H:-216}
+ROW_Y1=900
+ROW_Y2=$((ROW_Y1 + ROW_H))
+AR_Y1=$((ROW_Y2 + 16))
+AR_Y2=$((AR_Y1 + ROW_H))
+FIXTURE="<?xml version=\"1.0\"?><hierarchy><node text=\"连接\" bounds=\"[0,0][100,100]\"/><node text=\"分应用代理\" bounds=\"[0,900][1080,$ROW_Y2]\"/><node text=\"外观\" bounds=\"[0,$AR_Y1][1080,$AR_Y2]\"/><node text=\"仅选中应用走 VPN\" bounds=\"[0,0][100,100]\"/><node text=\"白天\" bounds=\"[0,0][50,50]\"/><node text=\"夜间\" bounds=\"[0,0][50,50]\"/><node resource-id=\"com.callacat.ourplay:id/perAppRow\" clickable=\"true\" bounds=\"[24,900][1056,$ROW_Y2]\"/><node resource-id=\"com.callacat.ourplay:id/appearanceRow\" clickable=\"true\" bounds=\"[24,$AR_Y1][1056,$AR_Y2]\"/></hierarchy>"
 case "$*" in
   *"uiautomator dump"*) printf '%s' "$FIXTURE" > /tmp/__avd_fixture.xml; exit 0 ;;
+  *"wm density"*) echo "Physical density: 480"; exit 0 ;;
   *"pull "*) cp /tmp/__avd_fixture.xml "${@: -1}" 2>/dev/null; exit 0 ;;
   *"logcat -d"*) [ -n "${FAKE_NODE:-}" ] && echo "节点 $FAKE_NODE region=hk isp=联通"; exit 0 ;;
   *"am force-stop"*|*"stopservice"*) touch "$STATE"; exit 0 ;;
@@ -89,9 +95,10 @@ run_case "出口与直连相同"         1 FAIL  "${CORE[@]}" "${NET[@]}" FAKE_T
 run_case "环境无外网 -> SKIP"     0 SKIP  "${CORE[@]}" FAKE_DIRECT_IP= FAKE_TUNNEL_IP=
 run_case "节点不可达 -> SKIP"     0 SKIP  "${CORE[@]}" "${NET[@]}" FAKE_TUNNEL_IP= FAKE_NODE='127.0.0.1:1'
 run_case "地区不符仅 WARN"         0 PASS  "${CORE[@]}" "${NET[@]}" FAKE_TUNNEL_IP='2.2.2.2' FAKE_LOC='JP'
+run_case "入口卡片 <48dp"         1 FAIL  "${CORE[@]}" "${NET[@]}" FAKE_TUNNEL_IP='2.2.2.2' FAKE_ROW_H=100
 
 if [ "$fails" -gt 0 ]; then
     echo "SELFTEST FAIL: $fails 项"
     exit 1
 fi
-echo "SELFTEST PASS: 9/9"
+echo "SELFTEST PASS: 10/10"

@@ -131,12 +131,12 @@ class MainActivity : AppCompatActivity() {
         buildRegionCards()
         buildRegionDots()
         regionScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateScrollHint() }
-        perAppText.text = PerAppConfig.summary(this)
-        perAppText.setOnClickListener {
+        perAppText.text = PerAppConfig.detail(this)
+        findViewById<View>(R.id.perAppRow).setOnClickListener {
             startActivity(Intent(this, PerAppProxyActivity::class.java))
         }
         renderAppearance()
-        appearanceText.setOnClickListener { showAppearanceDialog() }
+        findViewById<View>(R.id.appearanceRow).setOnClickListener { showAppearanceDialog() }
         if (BuildConfig.UPDATE_FEED_URL.isNotBlank()) {
             versionText.setOnClickListener { onVersionClicked() }
         }
@@ -174,7 +174,7 @@ class MainActivity : AppCompatActivity() {
         if (OurplayRuntime.running || OurplayVpnService.isRunning) {
             wantVpn = true
         }
-        if (::perAppText.isInitialized) perAppText.text = PerAppConfig.summary(this)
+        if (::perAppText.isInitialized) perAppText.text = PerAppConfig.detail(this)
         if (::appearanceText.isInitialized) renderAppearance()
         render()
         if (!updateChecked) {
@@ -438,10 +438,7 @@ class MainActivity : AppCompatActivity() {
             Configuration.UI_MODE_NIGHT_YES
 
     private fun renderAppearance() {
-        appearanceText.text = getString(
-            R.string.appearance_row,
-            getString(Appearance.labelRes(Appearance.mode(this))),
-        )
+        appearanceText.text = getString(Appearance.labelRes(Appearance.mode(this)))
     }
 
     /** 三档切换：setDefaultNightMode 后 AppCompat 自动重建 Activity，无需重启 App；选择持久化在 Appearance。 */
