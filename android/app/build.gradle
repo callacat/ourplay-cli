@@ -9,6 +9,11 @@ def localVersionName = project.hasProperty('versionName')
 def ciVersionCode = project.hasProperty('versionCode')
         ? project.property('versionCode').toInteger()
         : 1
+// 检查更新的版本源：一份公开可达的 JSON（{version,url}），由 CI/发版时更新。
+// 空 = 关闭更新检查（版本号仍显示、不可点），避免指向不存在的源。
+def updateFeedUrl = project.hasProperty('updateFeedUrl')
+        ? project.property('updateFeedUrl').toString()
+        : ''
 
 android {
     namespace 'com.callacat.ourplay'
@@ -62,11 +67,13 @@ android {
             shrinkResources false
             signingConfig signingConfigs.debug
             buildConfigField "String", "VERSION_NAME", "\"${localVersionName}\""
+            buildConfigField "String", "UPDATE_FEED_URL", "\"${updateFeedUrl}\""
         }
         release {
             minifyEnabled false
             shrinkResources false
             buildConfigField "String", "VERSION_NAME", "\"${localVersionName}\""
+            buildConfigField "String", "UPDATE_FEED_URL", "\"${updateFeedUrl}\""
         }
     }
 
@@ -95,4 +102,5 @@ dependencies {
     implementation "androidx.appcompat:appcompat:1.6.1"
     implementation "androidx.activity:activity-ktx:1.8.2"
     implementation "com.google.android.material:material:1.12.0"
+    testImplementation "junit:junit:4.13.2"
 }

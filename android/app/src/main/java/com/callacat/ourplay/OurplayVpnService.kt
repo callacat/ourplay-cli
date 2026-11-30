@@ -93,10 +93,24 @@ class OurplayVpnService : VpnService() {
             .setBlocking(false)
             .setMetered(false)
 
-        // 本 App（含同 UID 的 ourplay-cli 子进程）不走 TUN，否则 dial 节点会被
-        // 自身回环捕获。白名单 API 与本调用互斥，这里只有全量模式，无冲突。
-        runCatching { builder.addDisallowedApplication(packageName) }
-            .onFailure { Log.w(TAG, "addDisallowedApplication failed: $it") }
+        // 分应用代理（移植 ccspeed）：白名单且有效选中集非空 → 只有选中应用进 VPN；
+        // 否则全量。全量模式必须把本 App（含同 UID 的 ourplay-cli 子进程）排除出 TUN，
+        // 否则 dial 节点会被自身回环捕获；白名单模式不能与 addAllowedApplication 混用，
+        // 而自身不在 allowed 列表里本就不进 VPN，天然满足直连条件。
+        val mode = PerAppConfig.mode(this)
+        val allowed = if (PerAppConfig.whitelistActive(this)) PerAppConfig.effectiveSelected(this) else emptySet()
+        Log.i(TAG, "route mode=$mode allowed=${allowed.size} [${allowed.joinToString(",")}]")
+        if (mode == PerAppConfig.MODE_WHITELIST && allowed.isEmpty()) {
+            Log.i(TAG, "whitelist selected but effective empty (0 apps) -> fallback to full")
+        }
+        allowed.forEach { pkg ->
+            runCatching { builder.addAllowedApplication(pkg) }
+                .onFailure { Log.w(TAG, "addAllowedApplication($pkg) failed: $it") }
+        }
+        if (allowed.isEmpty()) {
+            runCatching { builder.addDisallowedApplication(packageName) }
+                .onFailure { Log.w(TAG, "addDisallowedApplication failed: $it") }
+        }
 
         // 管理面 / 直连 DNS 不进 TUN：LAN、CGNAT(Tailscale)、两个 DNS 地址。
         val exclude = listOf(

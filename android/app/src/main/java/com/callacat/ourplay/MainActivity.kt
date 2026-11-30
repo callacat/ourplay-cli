@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -18,6 +21,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -44,6 +48,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var regionRow: LinearLayout
+    private lateinit var regionScroll: HorizontalScrollView
+    private lateinit var regionFadeStart: View
+    private lateinit var regionFadeEnd: View
+    private lateinit var regionDots: LinearLayout
     private lateinit var connectButton: FrameLayout
     private lateinit var connectGlow: FrameLayout
     private lateinit var connectLabel: TextView
@@ -51,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sessionText: TextView
     private lateinit var durationText: TextView
     private lateinit var trafficText: TextView
+    private lateinit var perAppText: TextView
     private lateinit var versionText: TextView
 
     private var selectedRegion: Region = Regions.ALL.first()
@@ -59,6 +68,12 @@ class MainActivity : AppCompatActivity() {
     private var latencyJob: Job? = null
     private var pulse: ObjectAnimator? = null
     private var glowAnim: ObjectAnimator? = null
+    private val dotViews = mutableListOf<View>()
+
+    /** 每次进入前台只查一次更新，避免来回切页反复请求。 */
+    private var updateChecked = false
+    private var updateJob: Job? = null
+    private var updateInfo: UpdateChecker.Info? = null
 
     private class RegionCard(val region: Region, val root: View, val latency: TextView)
     private val cards = linkedMapOf<String, RegionCard>()
@@ -92,6 +107,10 @@ class MainActivity : AppCompatActivity() {
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
         regionRow = findViewById(R.id.regionRow)
+        regionScroll = findViewById(R.id.regionScroll)
+        regionFadeStart = findViewById(R.id.regionFadeStart)
+        regionFadeEnd = findViewById(R.id.regionFadeEnd)
+        regionDots = findViewById(R.id.regionDots)
         connectButton = findViewById(R.id.connectButton)
         connectGlow = findViewById(R.id.connectGlow)
         connectLabel = findViewById(R.id.connectLabel)
@@ -99,12 +118,22 @@ class MainActivity : AppCompatActivity() {
         sessionText = findViewById(R.id.sessionText)
         durationText = findViewById(R.id.durationText)
         trafficText = findViewById(R.id.trafficText)
+        perAppText = findViewById(R.id.perAppText)
         versionText = findViewById(R.id.versionText)
 
         versionText.text = getString(R.string.version, BuildConfig.VERSION_NAME.trimStart('v'))
         selectedRegion = Regions.byCode(prefs().getString(OurplayVpnService.PREF_REGION, null))
 
         buildRegionCards()
+        buildRegionDots()
+        regionScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateScrollHint() }
+        perAppText.text = PerAppConfig.summary(this)
+        perAppText.setOnClickListener {
+            startActivity(Intent(this, PerAppProxyActivity::class.java))
+        }
+        if (BuildConfig.UPDATE_FEED_URL.isNotBlank()) {
+            versionText.setOnClickListener { onVersionClicked() }
+        }
         connectButton.setOnClickListener {
             if (wantVpn || OurplayRuntime.running) onStopClicked() else onStartClicked()
         }
@@ -138,12 +167,25 @@ class MainActivity : AppCompatActivity() {
         if (OurplayRuntime.running || OurplayVpnService.isRunning) {
             wantVpn = true
         }
+        if (::perAppText.isInitialized) perAppText.text = PerAppConfig.summary(this)
         render()
+        if (!updateChecked) {
+            updateChecked = true
+            checkUpdate(force = false, announce = false)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        updateChecked = false
+        updateJob?.cancel()
+        updateJob = null
     }
 
     override fun onDestroy() {
         super.onDestroy()
         latencyJob?.cancel()
+        updateJob?.cancel()
         stopPulse()
         try { unregisterReceiver(vpnStateReceiver) } catch (_: Throwable) {}
     }
@@ -213,6 +255,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- 滚动暗示
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun cardStep(): Int {
+        val first = regionRow.getChildAt(0) ?: return 0
+        val lp = first.layoutParams as? LinearLayout.LayoutParams ?: return 0
+        return first.width + lp.marginEnd
+    }
+
+    private fun buildRegionDots() {
+        regionDots.removeAllViews()
+        dotViews.clear()
+        if (Regions.ALL.size <= 1) {
+            regionDots.visibility = View.GONE
+            return
+        }
+        for (i in Regions.ALL.indices) {
+            val dot = View(this)
+            dot.layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            dot.setOnClickListener { regionScroll.smoothScrollTo(i * cardStep(), 0) }
+            regionDots.addView(dot)
+            dotViews.add(dot)
+        }
+        regionScroll.post { updateScrollHint() }
+    }
+
+    private fun dotBackground(active: Boolean): Drawable {
+        val circle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(
+                ContextCompat.getColor(
+                    this@MainActivity,
+                    if (active) R.color.brand_start else R.color.stroke_card,
+                ),
+            )
+        }
+        return InsetDrawable(circle, dp(6))
+    }
+
+    /** 渐变遮罩跟随滚动端点；分页点高亮当前可见的卡片页（布局完成前 step=0，跳过）。 */
+    private fun updateScrollHint() {
+        if (!::regionScroll.isInitialized || dotViews.isEmpty()) return
+        val step = cardStep()
+        if (step <= 0) return
+        val max = (regionScroll.getChildAt(0)?.width ?: 0) - regionScroll.width
+        val x = regionScroll.scrollX
+        regionFadeStart.visibility = if (x > 0) View.VISIBLE else View.GONE
+        regionFadeEnd.visibility = if (x < max - dp(2)) View.VISIBLE else View.GONE
+        val active = ((x + step / 2) / step).coerceIn(0, dotViews.size - 1)
+        dotViews.forEachIndexed { i, v -> v.background = dotBackground(i == active) }
+    }
+
     // ---------------------------------------------------------------- 状态渲染
 
     private fun render() {
@@ -276,6 +371,55 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.session_idle)
         }
         renderCards()
+    }
+
+    // ---------------------------------------------------------------- 检查更新
+
+    private fun onVersionClicked() {
+        val info = updateInfo
+        if (info != null && info.hasUpdate && info.url.isNotBlank()) {
+            openExternal(info.url)
+            return
+        }
+        Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show()
+        checkUpdate(force = true, announce = true)
+    }
+
+    /** 版本源地址为空 = 功能未配置，静默不查。成功结果由 UpdateChecker 缓存 6h。 */
+    private fun checkUpdate(force: Boolean, announce: Boolean) {
+        if (BuildConfig.UPDATE_FEED_URL.isBlank()) return
+        updateJob?.cancel()
+        updateJob = lifecycleScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                runCatching { UpdateChecker.check(this@MainActivity, force) }.getOrNull()
+            }
+            if (!isActive || info == null) return@launch
+            updateInfo = info
+            renderVersion(info)
+            if (announce) {
+                val msg = when {
+                    info.hasUpdate -> null
+                    info.latest.isBlank() -> R.string.update_failed
+                    else -> R.string.update_latest
+                }
+                if (msg != null) Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun renderVersion(info: UpdateChecker.Info) {
+        if (info.hasUpdate && info.latest.isNotBlank()) {
+            versionText.text = getString(R.string.version_update, info.current, info.latest)
+            versionText.setTextColor(ContextCompat.getColor(this, R.color.brand_start))
+        } else {
+            versionText.text = getString(R.string.version, info.current)
+            versionText.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
+        }
+    }
+
+    private fun openExternal(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Log.w(TAG, "open $url failed: $it") }
     }
 
     // ---------------------------------------------------------------- 动效

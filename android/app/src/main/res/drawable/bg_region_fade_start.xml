@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 地区列表左缘渐变：已滑走的方向渐隐进背景 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient
+        android:angle="0"
+        android:endColor="@android:color/transparent"
+        android:startColor="@color/bg_root" />
+</shape>

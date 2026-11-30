@@ -22,6 +22,11 @@
     <string name="traffic_up">↑ %1$s</string>
     <string name="traffic_down">↓ %1$s</string>
     <string name="version">v%1$s</string>
+    <string name="version_update">v%1$s → v%2$s</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_latest">已是最新版本</string>
+    <string name="update_failed">检查更新失败（网络不可用）</string>
+    <string name="perapp_entry">分应用代理</string>
     <string name="latency_ms">%1$d ms</string>
     <string name="latency_na">—</string>
     <string name="traffic_zero">0 B</string>

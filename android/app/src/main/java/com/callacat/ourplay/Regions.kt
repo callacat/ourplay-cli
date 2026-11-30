@@ -10,6 +10,9 @@ object Regions {
         Region("tw", "🇹🇼", "台湾"),
         Region("us", "🇺🇸", "美国"),
         Region("kr", "🇰🇷", "韩国"),
+        // 服务端 -list-regions 实测已提供 sea/eu；出口实测 sea=SG、eu=DE
+        Region("sea", "🌏", "东南亚"),
+        Region("eu", "🇪🇺", "欧洲"),
     )
 
     fun byCode(code: String?): Region = ALL.firstOrNull { it.code == code } ?: ALL.first()
