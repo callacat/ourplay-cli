@@ -79,8 +79,11 @@ done
   版本源由构建期 `-PupdateFeedUrl=<URL>` 注入（`BuildConfig.UPDATE_FEED_URL`），
   支持 GitHub Release API JSON（`tag_name`/`html_url`）或自定义 `{"version","url"}` 清单；
   3s 超时、失败静默、成功缓存 6h。未配置则关闭该功能。
-  本仓公开后 CI 在 ci-latest 附带 `ourplay-version.json`，仓库变量 `UPDATE_FEED_URL` 指向该资产的下载地址
-  （`https://github.com/callacat/ourplay-cli/releases/download/ci-latest/ourplay-version.json`）
+  本仓公开后，仓库变量 `UPDATE_FEED_URL` 指向
+  `https://api.github.com/repos/callacat/ourplay-cli/releases/tags/ci-latest`：
+  ci-latest 是滚动预览（tag 本身不含版本号），App 从资产名 `ourplay-<version>-debug.apk` 取最高版本；
+  手机网络直连 github.com 的 release 下载常超时（实测 16s 失败），故版本源走 api.github.com（实测 0.8s）。
+  CI 同时在 ci-latest 附带 `ourplay-version.json`（`{"version","url"}` 清单），作为备用版本源
 - DNS 走底层网络直连（隧道仅 TCP，UDP 不进 TUN），LAN / CGNAT 网段排除，内网管理面不失联
 - 切换地区 = 重启隧道（Go 进程以新 `-region` 重启）
 

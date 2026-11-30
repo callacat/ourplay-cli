@@ -20,4 +20,22 @@ class VersionCompareTest {
         assertTrue(UpdateChecker.cmpVersion("2.0.0", "1.99.99") > 0)
         assertEquals(0, UpdateChecker.cmpVersion("", ""))
     }
+
+    /** ci-latest 的 tag 不带版本号，版本要从资产名里取最高者（round10 > round9）。 */
+    @Test
+    fun picksHighestAssetVersion() {
+        assertEquals(
+            "0.1.0-round16",
+            UpdateChecker.pickVersionFromNames(
+                listOf(
+                    "ourplay-0.1.0-round9-debug.apk",
+                    "ourplay-0.1.0-round10-debug.apk",
+                    "ourplay-0.1.0-round16-debug.apk",
+                    "ourplay-apk.sha256",
+                    "ourplay-version.json",
+                ),
+            ),
+        )
+        assertEquals("", UpdateChecker.pickVersionFromNames(listOf("ourplay-apk.sha256")))
+    }
 }
