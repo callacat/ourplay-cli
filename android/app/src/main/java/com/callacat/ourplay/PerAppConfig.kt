@@ -52,5 +52,5 @@ object PerAppConfig {
     }
 
     /** 选择页摘要。白名单 0 个时必须明示等同全量，避免误以为在走白名单。 */
-    fun summary(ctx: Context): String = "分应用代理：" + detail(ctx)
+    fun summary(ctx: Context): String = detail(ctx)
 }

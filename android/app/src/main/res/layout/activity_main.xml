@@ -231,12 +231,19 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- 设置入口：整行卡片可点，minHeight 72dp（触控目标 ≥48dp 硬底线，CI AVD 门断言） -->
+    <!-- 设置入口：并排两张卡（原来两行全宽卡在小屏放不下，外观入口被挤出屏幕） -->
     <LinearLayout
-        android:id="@+id/perAppRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+    <LinearLayout
+        android:id="@+id/perAppRow"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
         android:background="@drawable/bg_card"
         android:clickable="true"
         android:focusable="true"
@@ -272,9 +279,11 @@
 
             <TextView
                 android:id="@+id/perAppText"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -289,9 +298,10 @@
 
     <LinearLayout
         android:id="@+id/appearanceRow"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginStart="8dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_card"
         android:clickable="true"
         android:focusable="true"
@@ -327,9 +337,11 @@
 
             <TextView
                 android:id="@+id/appearanceText"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -341,6 +353,8 @@
             android:textColor="@color/text_tertiary"
             android:textSize="20sp" />
     </LinearLayout>
+
+    </LinearLayout><!-- 设置入口并排容器 -->
 
     <TextView
         android:id="@+id/versionText"
