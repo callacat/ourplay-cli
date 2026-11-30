@@ -74,17 +74,34 @@ done
 - DNS 走底层网络直连（隧道仅 TCP，UDP 不进 TUN），LAN / CGNAT 网段排除，内网管理面不失联
 - 切换地区 = 重启隧道（Go 进程以新 `-region` 重启）
 
-APK 由 CI 构建（artifact `app-debug-apk`），tag 发布时随 Release 附出。
+APK 由 CI 构建，push main 时覆盖发布到 **ci-latest**（滚动预览 prerelease，非发版）：
+`https://github.com/callacat/ourplay-cli/releases/tag/ci-latest`。tag 发布时随正式 Release 附出。
+
+## 节点自愈（服务端抖动）
+
+服务端会出现整批节点同时抖动（TCP 能连、隧道不回数据）的窗口，客户端处理：
+
+- **探活**：选节点前对候选做真实 `HEAD /generate_204`（隧道内 HTTP），任意字节返回才算活
+- **全失败**：5/10/15s 退避重试（最多 3 次，30s 内），不再硬选死节点
+- **健康巡检**：每 20s 对当前节点做一次真实隧道自检，失败立即重新取节点 →
+  抖动窗口结束后 ≤60s 自愈，无需人工重启
+- **启动兜底**：首轮取节点失败不退出，SOCKS5 照常监听、后台持续自愈
+- 日志区分：`[resolve] 探活失败` / `[health] 隧道不可用` / `[health] 自愈成功：节点 …`
 
 ## CI / 发布
 
 `.github/workflows/build.yml`：
 
 1. `vet`：gofmt / go vet / go test / PowerShell 语法
-2. `build`：linux、windows、darwin × amd64/arm64 交叉编译（CGO_ENABLED=0）+ sha256
-3. `android`：嵌入 `libourplay.so`（arm64/x86_64）→ gradle 打包 → 签名/版本三处同源断言
-4. `android-emulator`：AVD 硬门（tun0 / native 进程 / SOCKS5 / 经隧道真实出口 IP ≠ 直连）
+2. `windows-smoke`：真 Windows runner 构建 exe → 起 SOCKS5 → 经隧道取出口 IP
+   → `set-proxy.ps1` 应用/还原注册表断言 → 退出释放端口
+3. `build`：linux、windows、darwin × amd64/arm64 交叉编译（CGO_ENABLED=0）+ sha256
+4. `android`：嵌入 `libourplay.so`（arm64/x86_64）→ gradle 打包 → 签名/版本三处同源断言
+   → 发布 ci-latest → AVD 硬门（tun0 / native 进程 / SOCKS5 / 经隧道真实出口 IP ≠ 直连 + loc 校验）
 5. tag `v*` → `release`：全部产物 + APK + sha256 发布
+
+> 注：GitHub Actions artifact 配额（账户级）紧张，本仓不使用 `upload-artifact`；
+> emulator 与构建同 job，滚动 APK 走 ci-latest release assets。
 
 调试 APK versionName = `0.1.0-round<CI运行号>`，每次构建递增；签名 keystore 不入库，
 由 CI Secret `OURPLAY_DEBUG_KEYSTORE_B64` 注入，保证跨次构建签名一致（`-r` 覆盖升级不卸载）。
@@ -92,8 +109,7 @@ APK 由 CI 构建（artifact `app-debug-apk`），tag 发布时随 Release 附�
 ## 已知限制
 
 - **仅 TCP**：服务端 `routeMode=tcp_only` 且未启用 gate 模式，UDP（游戏语音/联机）不可用。
-- **节点短租约**：节点地址每次请求都可能变，且存在整批节点同时不可用的窗口；
-  启动与刷新时会对候选节点探活（`HEAD /generate_204`），全部失败时退回首个候选。
+- **节点短租约**：节点地址每次请求都可能变；见上文「节点自愈」处理抖动窗口。
 - **guest 档位**：只能拿普通线路，`viphk` 等高速线路需账号权益。
 - **风控**：同一设备标识高频拉取节点目录会把地址替换成占位 `10.0.0.1`。
 - 节点密码/票据只在内存中使用，不落盘、不打印。
