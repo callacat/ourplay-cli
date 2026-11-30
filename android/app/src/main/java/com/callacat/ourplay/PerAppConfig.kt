@@ -44,10 +44,13 @@ object PerAppConfig {
     fun whitelistActive(ctx: Context): Boolean =
         mode(ctx) == MODE_WHITELIST && effectiveSelected(ctx).isNotEmpty()
 
-    /** 首页/选择页摘要。白名单 0 个时必须明示等同全量，避免误以为在走白名单。 */
-    fun summary(ctx: Context): String {
-        if (mode(ctx) != MODE_WHITELIST) return "分应用代理：全量（所有应用走 VPN）"
+    /** 首页卡片副标题（标题「分应用代理」单独显示，不带前缀）。 */
+    fun detail(ctx: Context): String {
+        if (mode(ctx) != MODE_WHITELIST) return "全量 · 所有应用走 VPN"
         val n = effectiveSelected(ctx).size
-        return if (n == 0) "分应用代理：仅选中（0 个，等同全量）" else "分应用代理：仅 $n 个应用走 VPN"
+        return if (n == 0) "仅选中（0 个，等同全量）" else "仅 $n 个应用走 VPN"
     }
+
+    /** 选择页摘要。白名单 0 个时必须明示等同全量，避免误以为在走白名单。 */
+    fun summary(ctx: Context): String = "分应用代理：" + detail(ctx)
 }

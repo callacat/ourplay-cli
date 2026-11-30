@@ -44,6 +44,61 @@ capture_main() {
     adb pull /sdcard/du.xml "$SHOTS/main-dark.xml" >/dev/null 2>&1
 }
 
+# 设置入口卡片硬门：dump 里 bounds 是物理像素，48dp = 48 * density / 160 px。
+# 两个入口必须是 clickable=true 且高度 ≥48dp（布局 minHeight 72dp 留余量）。
+check_entry_rows() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+dump, density = sys.argv[1], int(sys.argv[2])
+need = 48 * density / 160.0
+try:
+    root = ET.parse(dump).getroot()
+except Exception as e:
+    print(f"FAIL: uiautomator dump 不可解析（{e}）")
+    sys.exit(1)
+nodes = {}
+for n in root.iter("node"):
+    rid = n.get("resource-id") or ""
+    if rid:
+        nodes[rid] = n
+ok = True
+for name in ("perAppRow", "appearanceRow"):
+    rid = f"com.callacat.ourplay:id/{name}"
+    n = nodes.get(rid)
+    if n is None:
+        print(f"FAIL: 未找到入口节点 {rid}")
+        ok = False
+        continue
+    x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", n.get("bounds", "")))
+    h = y2 - y1
+    print(f"{name}: bounds={n.get('bounds')} clickable={n.get('clickable')} "
+          f"height={h}px ({h * 160 // density}dp)")
+    if n.get("clickable") != "true":
+        print(f"FAIL: {name} 不可点击")
+        ok = False
+    if h < need:
+        print(f"FAIL: {name} 高度 {h}px < 48dp（{need:.0f}px @ density {density}）")
+        ok = False
+sys.exit(0 if ok else 1)
+PY
+}
+
+# dump 后断言给定文本全部出现（可带重试：页面跳转/弹窗有动画延迟）
+wait_ui_text() {
+    local dump=$1; shift
+    local i pat
+    for i in 1 2 3 4 5; do
+        adb shell uiautomator dump "/sdcard/$dump" >/dev/null 2>&1
+        adb pull "/sdcard/$dump" "/tmp/$dump" >/dev/null 2>&1
+        for pat in "$@"; do
+            grep -q -- "$pat" "/tmp/$dump" 2>/dev/null || { pat=""; break; }
+        done
+        [ -n "$pat" ] && return 0
+        sleep 1
+    done
+    return 1
+}
+
 is_ip() {
     local v=$1
     [[ "$v" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && return 0
@@ -109,6 +164,45 @@ say "launch MainActivity + 主界面截图（深色）"
 adb shell am start -W -n "$PKG/.MainActivity"
 sleep 5
 capture_main
+
+say "UI 硬门：设置入口卡片 ≥48dp + 点击进入分应用页/外观对话框"
+DENSITY=$(adb shell wm density 2>/dev/null | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | head -1)
+[ -z "$DENSITY" ] && DENSITY=420
+echo "density=${DENSITY}dpi"
+# 小屏（如 AVD 320x640dp）首屏放不下两张卡片，外层 ScrollView 本来就允许滚动：
+# 先滚到底部再断言完整节点，避免把「被屏幕裁掉」误判成「卡片高度不够」。
+adb shell input swipe 300 450 300 150 300
+sleep 1
+adb shell uiautomator dump /sdcard/ui_scrolled.xml >/dev/null 2>&1
+adb pull /sdcard/ui_scrolled.xml "$SHOTS/main-dark-scrolled.xml" >/dev/null 2>&1
+adb exec-out screencap -p > "$SHOTS/main-dark-scrolled.png" 2>/dev/null
+echo "screenshot: $SHOTS/main-dark-scrolled.png ($(stat -c%s "$SHOTS/main-dark-scrolled.png" 2>/dev/null || echo 0) bytes)"
+check_entry_rows "$SHOTS/main-dark-scrolled.xml" "$DENSITY" || fail "设置入口卡片触控目标 <48dp 或不可点击"
+
+if tap_via_uiautomator ui_perapp.xml "分应用代理"; then
+    if wait_ui_text ui_perapp2.xml "仅选中应用走 VPN"; then
+        echo "PASS: 点击「分应用代理」进入选择页"
+    else
+        fail "点击「分应用代理」未进入选择页"
+    fi
+    adb shell input keyevent 4
+    sleep 1
+else
+    fail "uiautomator 未找到「分应用代理」入口节点"
+fi
+
+if tap_via_uiautomator ui_appearance.xml "外观"; then
+    # 副标题只会显示当前档位（三选一），同时出现「白天」「夜间」= 外观对话框已弹出
+    if wait_ui_text ui_appearance2.xml "白天" "夜间"; then
+        echo "PASS: 点击「外观」弹出外观对话框"
+    else
+        fail "点击「外观」未弹出外观对话框"
+    fi
+    adb shell input keyevent 4
+    sleep 1
+else
+    fail "uiautomator 未找到「外观」入口节点"
+fi
 
 say "tap 连接 -> VpnService.prepare 弹窗"
 if ! tap_via_uiautomator ui.xml "连接" "Connect"; then
