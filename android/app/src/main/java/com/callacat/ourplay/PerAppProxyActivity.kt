@@ -5,7 +5,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -134,10 +138,18 @@ class PerAppProxyActivity : AppCompatActivity() {
         }
         val selected = PerAppConfig.selected(this)
         list.clearChoices()
+        // 同名单应用（如"抖音"国内版/国际版）靠包名分辨：名称一行 + 包名小字一行
+        val secondary = getColor(R.color.text_secondary)
         list.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_list_item_multiple_choice,
-            shown.map { it.label },
+            shown.map { e ->
+                val start = e.label.length + 1
+                SpannableString("${e.label}\n${e.pkg}").apply {
+                    setSpan(RelativeSizeSpan(0.78f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(secondary), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            },
         )
         shown.forEachIndexed { i, e -> list.setItemChecked(i, e.pkg in selected) }
     }
