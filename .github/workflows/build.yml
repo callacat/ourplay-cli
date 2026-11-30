@@ -77,6 +77,8 @@ jobs:
   android:
     needs: [vet, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -172,34 +174,36 @@ jobs:
       - name: SHA256 APK
         working-directory: android
         run: sha256sum app/build/outputs/apk/debug/ourplay-*-debug.apk
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: android/app/build/outputs/apk/debug/ourplay-*-debug.apk
-          if-no-files-found: error
-          retention-days: 3
+      # GitHub Actions artifact 账户配额已满：改用滚动预览 release 分发 APK
+      #（release assets 不占 artifact 配额）。push main 时覆盖 ci-latest，真机测试从这里下载。
+      - name: Publish rolling preview APK (ci-latest)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p apk
+          cp android/app/build/outputs/apk/debug/ourplay-*-debug.apk apk/
+          sha256sum apk/ourplay-*-debug.apk | tee apk/ourplay-apk.sha256
+          if gh release view ci-latest >/dev/null 2>&1; then
+            gh release upload ci-latest apk/ourplay-*-debug.apk apk/ourplay-apk.sha256 --clobber
+          else
+            gh release create ci-latest --prerelease --title "CI 滚动预览构建（非发版）" \
+              --notes "每次 main 推送自动覆盖为最新调试 APK；正式发布见 v* tag。" \
+              apk/ourplay-*-debug.apk apk/ourplay-apk.sha256
+          fi
 
-  android-emulator:
-    # 硬门：装机 → VpnService 授权 → tun0/native/SOCKS5 → 经 SOCKS5 取真实出口 IP ≠ 直连。
-    needs: [android]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      # AVD 硬门与构建同 job（不靠 artifact 传 APK）：装机 → 授权 → tun0/native/SOCKS5
+      # → 经 SOCKS5 真实出口 IP ≠ 直连 → 停止释放。
       - name: Gate logic self-test
         working-directory: android
         run: bash test-avd-verify.sh
-      - name: Download APK built by android job
-        uses: actions/download-artifact@v4
-        with:
-          name: app-debug-apk
-          path: android/app/build/outputs/apk/debug/
       - name: Enable KVM
         run: |
           set -e
           grep -qE '(vmx|svm)' /proc/cpuinfo
           sudo chown $USER /dev/kvm
-      - name: Run AVD (API 34 / x86_64 / google_apis)
+      - name: Run AVD hard gate
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -215,16 +219,9 @@ jobs:
             set -e
             chmod +x avd-verify.sh
             bash avd-verify.sh
-      - name: Upload UI screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-screenshots
-          path: android/screenshots
-          retention-days: 7
 
   release:
-    needs: [build, android, android-emulator]
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
