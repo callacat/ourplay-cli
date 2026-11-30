@@ -32,7 +32,7 @@ curl -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `-listen` | `127.0.0.1:1080` | SOCKS5 监听地址 |
+| `-listen` | Windows `0.0.0.0:1080`，其它 `127.0.0.1:1080` | SOCKS5 监听地址 |
 | `-region` | `auto` | 地区代码，支持逗号多选（`hk,jp,tw,us`） |
 | `-node` | 空 | 固定节点 `ip:port`，跳过自动选择；探活失败/已下线则回退自动并打日志 |
 | `-node-file` | `~/.ourplay/nodes.json` | 节点快照文件：`-list-nodes` 写入（0600），`-node` 从这里解析租约凭据 |
@@ -40,6 +40,23 @@ curl -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace
 | `-pkg` | `com.proxima.dfm` | 取节点目录用的包名 |
 | `-refresh` | `15m` | 节点刷新间隔，`0` = 不刷新 |
 | `-v` | `true` | 详细日志 |
+
+> **开放监听强制认证**：`-listen` 不是回环地址（`0.0.0.0` / `::` / 具体网卡 IP / `:1080`）
+> 时必须同时给 `-auth user:pass`，否则直接拒绝启动——避免本机变成人人可用的开放代理。
+> 仅 `127.0.0.1` / `::1` / `localhost` 可以不带认证。
+
+### Windows：只开端口给其他应用（不改系统代理）
+
+双击 `start-socks5.bat`（与 exe 放同一目录）即可：脚本提示输入 `user:pass`，
+然后以 `-listen 0.0.0.0:1080 -auth user:pass -region hk` 启动，**不修改系统代理、
+不接管系统流量**；其他应用/设备自行配 `socks5h://user:pass@<本机IP>:1080`。
+
+```bat
+start-socks5.bat                    :: 双击/命令行，提示输入账号密码
+start-socks5.bat user pass          :: 或直接带参数
+```
+
+想接管系统全局流量才需要额外运行 `windows/set-proxy.ps1`（可选，`-Off` 还原）。
 
 辅助命令：
 
@@ -88,6 +105,13 @@ done
 `android/` 是 Kotlin 薄壳（包名 `com.callacat.ourplay`，应用名「OurPlay 加速」）：
 
 - VpnService 全流量接管（TUN → libhev-socks5-tunnel → 本机 SOCKS5 127.0.0.1:1080）
+- **两种连接模式**（首页「连接模式」卡切换，两模式互斥，切换时自动停旧启新）：
+  - **VPN 模式**（默认，现状不变）：TUN 全流量接管；
+  - **仅端口模式**：只起 Go 内核监听 `0.0.0.0:<端口>`（默认 1080，可改），
+    **不启 VpnService、不接管流量**；前台服务 + 常驻通知显示端口，页面显示
+    `127.0.0.1:<端口>`（同机）与 `<局域网IP>:<端口>`（同网）及 SOCKS5 认证账号。
+    由于对局域网开放，端口模式强制带认证（首次启动随机生成 `user:pass` 并持久化）；
+    局域网 IP 需自行配 `socks5h://user:pass@<手机IP>:<端口>`，游戏等应用按 SOCKS5 代理填。
 - Go 核心以 `jniLibs/<abi>/libourplay.so` 嵌入（nativeLibraryDir exec，绕 Android 10+ SELinux 限制）
 - 单页 UI：地区卡片（香港/日本/台湾/美国/韩国/东南亚/欧洲）、大圆连接按钮、连接时长、上下行流量、经隧道实测延迟
 - **白天/夜间主题**：跟随系统默认，可在首页「外观」切 跟随系统/白天/夜间（`AppCompatDelegate` + SharedPreferences，切换即时生效）；
@@ -127,7 +151,8 @@ APK 由 CI 构建，push main 时覆盖发布到 **ci-latest**（滚动预览 pr
 `.github/workflows/build.yml`：
 
 1. `vet`：gofmt / go vet / go test / PowerShell 语法
-2. `windows-smoke`：真 Windows runner 构建 exe → 起 SOCKS5 → 经隧道取出口 IP
+2. `windows-smoke`：真 Windows runner 构建 exe → 起 SOCKS5（回环免认证 + `0.0.0.0` 带认证）
+   → 无认证开放监听必须拒绝启动 → 经隧道取出口 IP
    → `set-proxy.ps1` 应用/还原注册表断言 → 退出释放端口
 3. `build`：linux、windows、darwin × amd64/arm64 交叉编译（CGO_ENABLED=0）+ sha256
 4. `android`：嵌入 `libourplay.so`（arm64/x86_64）→ gradle 打包 → 签名/版本三处同源断言

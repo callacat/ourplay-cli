@@ -17,10 +17,12 @@ import android.net.VpnService
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -38,8 +40,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
+import java.util.Collections
 import java.util.Locale
 
 /**
@@ -64,11 +70,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var perAppText: TextView
     private lateinit var appearanceText: TextView
     private lateinit var nodeEntry: TextView
+    private lateinit var modeText: TextView
+    private lateinit var portInfoText: TextView
     private lateinit var versionText: TextView
 
     private var selectedRegion: Region = Regions.ALL.first()
     /** 固定的节点 ip:port；空 = 自动选择（默认）。 */
     private var selectedNode: String = ""
+    /** 当前连接模式：VPN（默认）/ 仅端口。 */
+    private var mode: String = ConnMode.MODE_VPN
     private var wantVpn = false
     private var latencyMs: Int? = null
     private var latencyJob: Job? = null
@@ -127,11 +137,14 @@ class MainActivity : AppCompatActivity() {
         perAppText = findViewById(R.id.perAppText)
         appearanceText = findViewById(R.id.appearanceText)
         nodeEntry = findViewById(R.id.nodeEntry)
+        modeText = findViewById(R.id.modeText)
+        portInfoText = findViewById(R.id.portInfoText)
         versionText = findViewById(R.id.versionText)
 
         versionText.text = getString(R.string.version, BuildConfig.VERSION_NAME.trimStart('v'))
         selectedRegion = Regions.byCode(prefs().getString(OurplayVpnService.PREF_REGION, null))
         selectedNode = prefs().getString(OurplayVpnService.PREF_NODE, "").orEmpty()
+        mode = ConnMode.mode(this)
 
         buildRegionCards()
         buildRegionDots()
@@ -144,6 +157,8 @@ class MainActivity : AppCompatActivity() {
         }
         renderAppearance()
         findViewById<View>(R.id.appearanceRow).setOnClickListener { showAppearanceDialog() }
+        renderModeEntry()
+        findViewById<View>(R.id.modeRow).setOnClickListener { showModeDialog() }
         if (BuildConfig.UPDATE_FEED_URL.isNotBlank()) {
             versionText.setOnClickListener { onVersionClicked() }
         }
@@ -197,6 +212,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (::perAppText.isInitialized) perAppText.text = PerAppConfig.detail(this)
         if (::appearanceText.isInitialized) renderAppearance()
+        if (::modeText.isInitialized) {
+            mode = ConnMode.mode(this)
+            renderModeEntry()
+        }
         if (::nodeEntry.isInitialized) {
             selectedNode = prefs().getString(OurplayVpnService.PREF_NODE, "").orEmpty()
             renderNodeEntry()
@@ -393,7 +412,11 @@ class MainActivity : AppCompatActivity() {
             ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
         statusText.setText(
             when {
-                connected -> R.string.status_connected
+                connected -> if (mode == ConnMode.MODE_PORT) {
+                    R.string.status_connected_port
+                } else {
+                    R.string.status_connected
+                }
                 connecting -> R.string.status_connecting
                 else -> R.string.status_idle
             },
@@ -432,14 +455,125 @@ class MainActivity : AppCompatActivity() {
         sessionText.text = when {
             connected -> {
                 val region = if (core.region.isNotBlank()) Regions.byCode(core.region).name else selectedRegion.name
-                getString(R.string.session_connected, region)
+                if (mode == ConnMode.MODE_PORT) {
+                    getString(R.string.session_port_listening, ConnMode.port(this))
+                } else {
+                    getString(R.string.session_connected, region)
+                }
             }
             connecting -> getString(R.string.status_connecting)
             else -> getString(R.string.session_idle)
         }
         renderNodeEntry()
+        renderModeEntry()
         renderCards()
+        renderPortInfo(mode == ConnMode.MODE_PORT && connected)
     }
+
+    /** 仅端口模式：展示当前模式与实际可连地址（同机 / 同网）及认证账号。 */
+    private fun renderModeEntry() {
+        if (!::modeText.isInitialized) return
+        modeText.text = if (mode == ConnMode.MODE_PORT) {
+            getString(R.string.mode_port_label, ConnMode.port(this))
+        } else {
+            getString(R.string.mode_vpn_label)
+        }
+    }
+
+    private fun renderPortInfo(visible: Boolean) {
+        if (!::portInfoText.isInitialized) return
+        if (!visible) {
+            portInfoText.visibility = View.GONE
+            return
+        }
+        val port = ConnMode.port(this)
+        val lan = lanIp()
+        portInfoText.text = buildString {
+            append(getString(R.string.port_addr_local, port))
+            append('\n')
+            append(
+                if (lan != null) getString(R.string.port_addr_lan, lan, port)
+                else getString(R.string.port_no_lan_ip),
+            )
+            append('\n')
+            append(getString(R.string.port_auth_line, ConnMode.auth(this@MainActivity)))
+        }
+        portInfoText.visibility = View.VISIBLE
+    }
+
+    /** 局域网 IPv4（Wi-Fi / 以太网），用于展示同网可连地址。 */
+    private fun lanIp(): String? = runCatching {
+        Collections.list(NetworkInterface.getNetworkInterfaces())
+            .asSequence()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { Collections.list(it.inetAddresses).asSequence() }
+            .filterIsInstance<Inet4Address>()
+            .firstOrNull { it.isSiteLocalAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    // ---------------------------------------------------------------- 连接模式
+
+    private fun showModeDialog() {
+        val modes = listOf(ConnMode.MODE_VPN, ConnMode.MODE_PORT)
+        val labels = arrayOf(
+            getString(R.string.mode_vpn_label),
+            getString(R.string.mode_port_label, ConnMode.port(this)),
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mode_title)
+            .setSingleChoiceItems(labels, modes.indexOf(mode)) { dialog, which ->
+                dialog.dismiss()
+                if (modes[which] == ConnMode.MODE_VPN) switchMode(ConnMode.MODE_VPN) else promptPort()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** 选「仅端口模式」时配置端口（默认 1080）；取消则不改模式。 */
+    private fun promptPort() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(ConnMode.port(this@MainActivity).toString())
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.port_title)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val p = input.text.toString().trim().toIntOrNull()
+                if (p == null || p !in 1..65535) {
+                    Toast.makeText(this, R.string.port_invalid, Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                ConnMode.setPort(this, p)
+                if (mode == ConnMode.MODE_PORT) {
+                    render()
+                    if (isOn()) restartTunnel()
+                } else {
+                    switchMode(ConnMode.MODE_PORT)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** 两模式互斥：切换时先停旧模式；原本已连接则 500ms 后按新模式重启。 */
+    private fun switchMode(newMode: String) {
+        if (mode == newMode) {
+            render()
+            return
+        }
+        val wasOn = isOn()
+        mode = newMode
+        ConnMode.setMode(this, newMode)
+        render()
+        if (wasOn) restartTunnel()
+    }
+
+    /** 当前是否有连接在跑（VPN 的 TUN 或仅端口模式的内核进程）。 */
+    private fun isOn(): Boolean =
+        wantVpn || OurplayRuntime.running || OurplayVpnService.isRunning
 
     // ---------------------------------------------------------------- 检查更新
 
@@ -611,25 +745,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 经本机 SOCKS5 CONNECT 一次 gstatic:443，测端到端建连 RTT。 */
+    /** 经本机 SOCKS5 CONNECT 一次 gstatic:443，测端到端建连 RTT（仅端口模式走用户名密码认证）。 */
     private fun measureLatency(): Int? {
+        val port = if (mode == ConnMode.MODE_PORT) ConnMode.port(this) else 1080
+        val auth = if (mode == ConnMode.MODE_PORT) ConnMode.auth(this) else ""
         val started = System.nanoTime()
         return try {
             Socket().use { s ->
-                s.connect(InetSocketAddress("127.0.0.1", 1080), 3000)
+                s.connect(InetSocketAddress("127.0.0.1", port), 3000)
                 s.soTimeout = 8000
                 val out = s.getOutputStream()
                 val inp = s.getInputStream()
-                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                val methods = if (auth.isEmpty()) {
+                    byteArrayOf(0x05, 0x01, 0x00)
+                } else {
+                    byteArrayOf(0x05, 0x02, 0x00, 0x02)
+                }
+                out.write(methods)
                 out.flush()
                 val hello = ByteArray(2)
-                var got = 0
-                while (got < 2) {
-                    val r = inp.read(hello, got, 2 - got)
-                    if (r < 0) return null
-                    got += r
+                readFully(inp, hello, 2) ?: return null
+                if (hello[0].toInt() != 5) return null
+                if (auth.isEmpty()) {
+                    if (hello[1].toInt() != 0) return null
+                } else {
+                    if (hello[1].toInt() != 2) return null
+                    val parts = auth.split(':', limit = 2)
+                    val user = parts[0]
+                    val pass = parts.getOrElse(1) { "" }
+                    val ab = ByteArray(3 + user.length + pass.length)
+                    ab[0] = 1
+                    ab[1] = user.length.toByte()
+                    user.toByteArray(Charsets.UTF_8).copyInto(ab, 2)
+                    ab[2 + user.length] = pass.length.toByte()
+                    pass.toByteArray(Charsets.UTF_8).copyInto(ab, 3 + user.length)
+                    out.write(ab)
+                    out.flush()
+                    val asr = ByteArray(2)
+                    readFully(inp, asr, 2) ?: return null
+                    if (asr[0].toInt() != 1 || asr[1].toInt() != 0) return null
                 }
-                if (hello[0].toInt() != 5 || hello[1].toInt() != 0) return null
                 val host = "www.gstatic.com"
                 val req = byteArrayOf(
                     0x05, 0x01, 0x00, 0x03, host.length.toByte(),
@@ -637,12 +792,7 @@ class MainActivity : AppCompatActivity() {
                 out.write(req)
                 out.flush()
                 val resp = ByteArray(4)
-                got = 0
-                while (got < 4) {
-                    val r = inp.read(resp, got, 4 - got)
-                    if (r < 0) return null
-                    got += r
-                }
+                readFully(inp, resp, 4) ?: return null
                 if (resp[1].toInt() != 0) return null
                 ((System.nanoTime() - started) / 1_000_000).toInt()
             }
@@ -651,9 +801,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun readFully(inp: InputStream, buf: ByteArray, len: Int): Unit? {
+        var got = 0
+        while (got < len) {
+            val r = inp.read(buf, got, len - got)
+            if (r < 0) return null
+            got += r
+        }
+        return Unit
+    }
+
     // ---------------------------------------------------------------- 连接控制
 
     private fun onStartClicked() {
+        if (mode == ConnMode.MODE_PORT) {
+            wantVpn = true
+            render()
+            startPortMode()
+            return
+        }
         val intent: Intent? = VpnService.prepare(this)
         wantVpn = true
         render()
@@ -664,8 +830,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 仅端口模式：不起 VpnService TUN，只要常驻前台服务 + Go 内核监听端口。 */
+    private fun startPortMode() {
+        OurplayVpnService.startPort(this, selectedRegion.code, selectedNode)
+        maybeRequestBattery()
+    }
+
     private fun startVpn() {
         OurplayVpnService.start(this, selectedRegion.code, selectedNode)
+        maybeRequestBattery()
+    }
+
+    private fun maybeRequestBattery() {
         // 授权弹窗之后才引导电池白名单，避免两层对话框叠加
         if (!isIgnoringBatteryOptimizations()) {
             runCatching {

@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1226,9 +1227,32 @@ func relay(a, b net.Conn) {
 
 // ---------------------------------------------------------------- main
 
+// defaultListen：Windows 版默认对其他应用开放端口（双击 start-socks5.bat 即用的场景），
+// 其它平台保持仅本机。开放监听必须配 -auth，见 main 的启动门。
+func defaultListen() string {
+	if runtime.GOOS == "windows" {
+		return "0.0.0.0:1080"
+	}
+	return "127.0.0.1:1080"
+}
+
+// listenIsLoopback 判断监听地址是否只对本机开放。空 host（":1080"）、0.0.0.0、
+// [::] 及具体网卡 IP 都算对外开放——开放代理必须带认证，否则会被滥用。
+func listenIsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func main() {
 	var (
-		listen   = flag.String("listen", "127.0.0.1:1080", "SOCKS5 监听地址")
+		listen   = flag.String("listen", defaultListen(), "SOCKS5 监听地址（Windows 默认 0.0.0.0:1080，非本机监听必须配 -auth）")
 		region   = flag.String("region", "auto", "地区代码，auto 或逗号多选（hk,jp,tw,us）")
 		nodePin  = flag.String("node", "", "固定节点 ip:port，跳过自动选择（探活失败回退自动 + 日志）")
 		nodeFile = flag.String("node-file", defaultNodeFile(), "节点快照文件：-list-nodes 写入（0600），-node 从这里解析凭据")
@@ -1283,6 +1307,12 @@ func main() {
 			fmt.Printf("%-21s %-6s %-8s %s\n", n.addr(), n.Region, n.ISP, n.Method)
 		}
 		return
+	}
+
+	// 开放监听必须带认证：0.0.0.0 / 网卡 IP / [::] 无 -auth 一律拒绝启动，
+	// 防止本机成为任何人都能用的开放代理。仅回环地址（127.0.0.1 / ::1 / localhost）可不认证。
+	if !listenIsLoopback(*listen) && *auth == "" {
+		log.Fatalf("拒绝启动：-listen %s 对本机以外开放，必须同时设置 -auth user:pass（或用 -listen 127.0.0.1:1080 仅本机）", *listen)
 	}
 
 	if *nodePin != "" {

@@ -42,6 +42,7 @@ data class NodeInfo(
 object OurplayRuntime {
     private const val TAG = "ourplay-runtime"
 
+    /** VPN 模式固定回环：TUN 流量由 hev 转发到本机，不对外开端口。 */
     const val LISTEN = "127.0.0.1:1080"
 
     @Volatile
@@ -86,14 +87,23 @@ object OurplayRuntime {
     }
 
     @Synchronized
-    fun start(ctx: Context, region: String, node: String): Boolean {
+    fun start(
+        ctx: Context,
+        region: String,
+        node: String,
+        listen: String = LISTEN,
+        auth: String = "",
+    ): Boolean {
         if (process?.alive() == true) return true
         appContext = ctx.applicationContext
         killStale()
         val bin = nativeBinary(ctx)
         if (!verifyBinary(bin)) return false
 
-        val args = mutableListOf(bin.absolutePath, "-listen", LISTEN, "-region", region)
+        val args = mutableListOf(bin.absolutePath, "-listen", listen, "-region", region)
+        if (auth.isNotBlank()) {
+            args += listOf("-auth", auth)
+        }
         if (node.isNotBlank()) {
             args += listOf("-node", node)
         }

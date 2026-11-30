@@ -249,6 +249,18 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- 仅端口模式：可连地址 + 认证账号（同机 / 同网） -->
+    <TextView
+        android:id="@+id/portInfoText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center"
+        android:lineSpacingExtra="2dp"
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <!-- 设置入口：并排两张卡（原来两行全宽卡在小屏放不下，外观入口被挤出屏幕） -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -373,6 +385,64 @@
     </LinearLayout>
 
     </LinearLayout><!-- 设置入口并排容器 -->
+
+    <!-- 连接模式：VPN 模式（默认，全流量接管）/ 仅端口模式（开放 SOCKS5 端口给其他应用） -->
+    <LinearLayout
+        android:id="@+id/modeRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_card"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:minHeight="72dp"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="14dp">
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_vpn_key"
+            android:tint="@color/brand_start" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/mode_entry"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/modeText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="›"
+            android:textColor="@color/text_tertiary"
+            android:textSize="20sp" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/versionText"

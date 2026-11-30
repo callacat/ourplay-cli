@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -170,5 +171,34 @@ func TestNodeInfoJSONShape(t *testing.T) {
 	}
 	if bytes.Contains(b, []byte("password")) {
 		t.Fatalf("JSON 不得包含密码: %s", b)
+	}
+}
+
+// 开放监听（非回环）必须要求认证：只有真正的回环地址免认证。
+func TestListenIsLoopback(t *testing.T) {
+	loopback := []string{"127.0.0.1:1080", "127.1.2.3:1080", "localhost:1080", "[::1]:1080"}
+	for _, a := range loopback {
+		if !listenIsLoopback(a) {
+			t.Errorf("%s 应判定为回环（可免认证）", a)
+		}
+	}
+	open := []string{
+		"0.0.0.0:1080", ":1080", "[::]:1080",
+		"192.168.1.5:1080", "10.0.0.1:1080", "example.com:1080", "bad-addr",
+	}
+	for _, a := range open {
+		if listenIsLoopback(a) {
+			t.Errorf("%s 应判定为对外开放（必须要求 -auth）", a)
+		}
+	}
+}
+
+func TestDefaultListenByOS(t *testing.T) {
+	want := "127.0.0.1:1080"
+	if runtime.GOOS == "windows" {
+		want = "0.0.0.0:1080"
+	}
+	if got := defaultListen(); got != want {
+		t.Fatalf("defaultListen()=%s，期望 %s（GOOS=%s）", got, want, runtime.GOOS)
 	}
 }

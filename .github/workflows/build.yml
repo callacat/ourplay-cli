@@ -113,6 +113,57 @@ jobs:
             Write-Host 'PASS: 退出释放端口'
           }
 
+      # 开放端口门禁：0.0.0.0 监听无认证必须拒绝启动；带认证必须可连。
+      - name: "Smoke: 0.0.0.0 开放监听（无认证拒绝 / 带认证可连）"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'open-noauth.out'
+          $err = Join-Path $env:RUNNER_TEMP 'open-noauth.err'
+          $p = Start-Process -FilePath dist\ourplay-cli.exe -PassThru `
+            -ArgumentList '-listen','0.0.0.0:11081','-region','hk' `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); throw '无认证开放监听未拒绝启动（15s 未退出）' }
+          if ($p.ExitCode -eq 0) { throw "无认证开放监听 exit=$($p.ExitCode)，期望非 0" }
+          $msg = ((Get-Content $err -Raw) + (Get-Content $out -Raw))
+          Write-Host $msg.Trim()
+          if ($msg -notmatch '拒绝启动') { throw '拒绝原因未打印' }
+          Write-Host 'PASS: 无认证开放监听被拒绝'
+
+          $out2 = Join-Path $env:RUNNER_TEMP 'open-auth.out'
+          $err2 = Join-Path $env:RUNNER_TEMP 'open-auth.err'
+          $p2 = Start-Process -FilePath dist\ourplay-cli.exe -PassThru `
+            -ArgumentList '-listen','0.0.0.0:11082','-region','hk','-auth','u:p' `
+            -RedirectStandardOutput $out2 -RedirectStandardError $err2
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              if (Get-NetTCPConnection -LocalPort 11082 -State Listen -ErrorAction SilentlyContinue) { $ok = $true; break }
+              if ($p2.HasExited) { break }
+              Start-Sleep -Seconds 2
+            }
+            Get-Content $err2 -ErrorAction SilentlyContinue | Select-Object -Last 10
+            if (-not $ok) { throw '0.0.0.0:11082 未监听（核心启动失败）' }
+            $addr = (Get-NetTCPConnection -LocalPort 11082 -State Listen | Select-Object -First 1).LocalAddress
+            Write-Host "listen=$addr"
+            if ($addr -ne '0.0.0.0') { throw "监听地址 $addr，期望 0.0.0.0" }
+
+            curl.exe -s -o NUL -m 15 --socks5-hostname 127.0.0.1:11082 https://www.cloudflare.com/cdn-cgi/trace
+            if ($LASTEXITCODE -eq 0) { throw '无认证 curl 成功，认证未生效' }
+            Write-Host "PASS: 无认证被拒 (curl exit $LASTEXITCODE)"
+
+            $t = (curl.exe -s -m 45 --socks5-hostname 'u:p@127.0.0.1:11082' https://www.cloudflare.com/cdn-cgi/trace)
+            $tIp = ($t | Select-String '^ip=').Line
+            Write-Host "tunnel=$tIp"
+            if (-not $tIp) { throw '带认证经 SOCKS5 未取到出口 IP' }
+            Write-Host 'PASS: 0.0.0.0 + auth 可连'
+          } finally {
+            if (-not $p2.HasExited) { $p2.Kill(); $null = $p2.WaitForExit(5000) }
+            Start-Sleep -Seconds 1
+            if (Get-NetTCPConnection -LocalPort 11082 -State Listen -ErrorAction SilentlyContinue) {
+              throw '退出后 11082 仍在监听'
+            }
+          }
+
   build:
     needs: vet
     runs-on: ubuntu-latest
@@ -390,7 +441,9 @@ jobs:
             echo "- 纯 Go stdlib，零第三方依赖，CGO_ENABLED=0 静态构建"
             echo "- 6 平台：linux/windows/darwin × amd64/arm64（sha256 随附）"
             echo "- Android 薄壳 APK（Kotlin + VpnService + libhev-socks5-tunnel + libourplay.so）"
-            echo "- Windows: 双击 ourplay-cli-windows-amd64.exe 后运行 windows/set-proxy.ps1 一键系统代理"
+            echo "- Windows: 双击 start-socks5.bat（输入账号密码）即开 0.0.0.0:1080 端口，不改系统代理；"
+            echo "  需要系统全局代理再运行 windows/set-proxy.ps1（-Off 还原）"
+            echo "- 开放监听（0.0.0.0/网卡 IP）强制 -auth user:pass，无认证拒绝启动"
             echo "- 已知限制：仅 TCP（服务端 routeMode=tcp_only），UDP 不通"
           } > /tmp/release_notes.txt
           gh release create "$TAG" \
@@ -398,5 +451,6 @@ jobs:
             --notes-file /tmp/release_notes.txt \
             dist/* \
             windows/set-proxy.ps1 \
+            windows/start-socks5.bat \
             apk/ourplay-*-debug.apk \
             apk/ourplay-apk.sha256

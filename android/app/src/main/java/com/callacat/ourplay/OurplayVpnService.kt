@@ -37,6 +37,12 @@ class OurplayVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // 仅端口模式：意图显式指定 ACTION_START_PORT；系统重启（intent=null）时按持久化模式恢复。
+        val portMode = intent?.action == ACTION_START_PORT ||
+            (intent?.action == null && ConnMode.mode(this) == ConnMode.MODE_PORT)
+        if (portMode) {
+            return startPortMode(intent)
+        }
         startForegroundNotify()
         establishTunAndForward()
         if (tun == null) {
@@ -57,6 +63,33 @@ class OurplayVpnService : VpnService() {
             return START_NOT_STICKY
         }
         Log.i(TAG, "core started region=$region node=${node.ifEmpty { "auto" }}")
+        return START_STICKY
+    }
+
+    /** 仅端口模式：只起 Go 内核监听 0.0.0.0:<端口>，不建 TUN、不接管流量。 */
+    private fun startPortMode(intent: Intent?): Int {
+        val port = ConnMode.port(this)
+        startForegroundNotify(port)
+        val region = intent?.getStringExtra(EXTRA_REGION)
+            ?: prefs().getString(PREF_REGION, "hk")
+            ?: "hk"
+        val node = intent?.getStringExtra(EXTRA_NODE)
+            ?: prefs().getString(PREF_NODE, "").orEmpty()
+        val started = OurplayRuntime.start(
+            this,
+            region,
+            node,
+            listen = ConnMode.listenAddr(this),
+            auth = ConnMode.auth(this),
+        )
+        if (!started) {
+            Log.e(TAG, "core start failed (port mode)")
+            sendBroadcast(Intent(ACTION_CORE_FAILED))
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        Log.i(TAG, "port mode listening 0.0.0.0:$port region=$region node=${node.ifEmpty { "auto" }}")
         return START_STICKY
     }
 
@@ -194,7 +227,7 @@ class OurplayVpnService : VpnService() {
 
     private fun prefs() = getSharedPreferences("ourplay", MODE_PRIVATE)
 
-    private fun startForegroundNotify() {
+    private fun startForegroundNotify(port: Int? = null) {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(
             NotificationChannel(
@@ -217,8 +250,16 @@ class OurplayVpnService : VpnService() {
         )
         val n: Notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_power)
-            .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText(getString(R.string.vpn_notification_text))
+            .setContentTitle(
+                getString(
+                    if (port == null) R.string.vpn_notification_title
+                    else R.string.port_notification_title,
+                ),
+            )
+            .setContentText(
+                if (port == null) getString(R.string.vpn_notification_text)
+                else getString(R.string.port_notification_text, port),
+            )
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .addAction(
@@ -237,6 +278,8 @@ class OurplayVpnService : VpnService() {
         private const val CHANNEL_ID = "ourplay_vpn"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.callacat.ourplay.action.STOP"
+        /** 仅端口模式启动（只开 SOCKS5 端口，不建 TUN）。 */
+        const val ACTION_START_PORT = "com.callacat.ourplay.action.START_PORT"
         private const val EXTRA_REGION = "region"
         private const val EXTRA_NODE = "node"
         const val PREF_REGION = "region"
@@ -263,6 +306,20 @@ class OurplayVpnService : VpnService() {
                 .putString(PREF_NODE, node)
                 .apply()
             val i = Intent(context, OurplayVpnService::class.java)
+                .putExtra(EXTRA_REGION, region)
+                .putExtra(EXTRA_NODE, node)
+            context.startForegroundService(i)
+        }
+
+        /** 仅端口模式：只起 Go 内核开 SOCKS5 端口（0.0.0.0:<端口>，带认证），不建 TUN。 */
+        fun startPort(context: Context, region: String, node: String) {
+            context.getSharedPreferences("ourplay", Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_REGION, region)
+                .putString(PREF_NODE, node)
+                .apply()
+            val i = Intent(context, OurplayVpnService::class.java)
+                .setAction(ACTION_START_PORT)
                 .putExtra(EXTRA_REGION, region)
                 .putExtra(EXTRA_NODE, node)
             context.startForegroundService(i)

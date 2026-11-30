@@ -17,6 +17,17 @@
 
 ### Added
 
+- **开放 SOCKS5 端口给其他应用（CMP-493）**：
+  - CLI：Windows 默认 `-listen 0.0.0.0:1080`（其它平台仍为 `127.0.0.1:1080`）；
+    **非回环监听强制 `-auth user:pass`**，空认证直接拒绝启动（防开放代理）；
+  - Windows 新增 `start-socks5.bat`：双击提示输入账号密码后以 `0.0.0.0:1080` 启动，
+    **不修改系统代理**；`set-proxy.ps1` 保持为可选的系统代理开关；
+  - Android 新增**仅端口模式**（首页「连接模式」卡切换，与 VPN 模式互斥）：
+    只起 Go 内核监听 `0.0.0.0:<端口>`（默认 1080，可改），不启 VpnService；
+    前台服务常驻通知显示端口；页面显示同机/同网可连地址与局域网 IP；
+    开放监听强制认证（首次随机生成 `user:pass` 并持久化）；
+  - CI：Windows smoke 增加「`0.0.0.0` 带认证可连 / 无认证拒绝启动」门禁，
+    Release 附 `start-socks5.bat`。
 - **CLI 支持选择具体节点**：
   - `-list-nodes -json` 输出机器可读节点列表，每项含 `server/port/isp/region/alive/latency_ms`，
     `alive`/`latency_ms` 为真实隧道探活值（并发实测，不是目录字段）；
