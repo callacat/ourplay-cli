@@ -2,9 +2,13 @@ package com.callacat.ourplay
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /** Go 核心状态。ready = SOCKS5 已监听，可以承载流量。 */
 data class CoreStatus(
@@ -15,6 +19,18 @@ data class CoreStatus(
     /** ready 时刻（epoch ms），0 = 未就绪 */
     val since: Long = 0L,
 )
+
+/** `-list-nodes -json` 的一条记录；alive/latencyMs 是 CLI 真实隧道探活值，不是目录字段。 */
+data class NodeInfo(
+    val server: String,
+    val port: Int,
+    val isp: String,
+    val region: String,
+    val alive: Boolean,
+    val latencyMs: Long,
+) {
+    val addr: String get() = "$server:$port"
+}
 
 /**
  * ourplay-cli native 进程管理。
@@ -41,6 +57,10 @@ object OurplayRuntime {
     var lastLog: String = ""
         private set
 
+    /** 固定节点失效、核心自动回退自动选择时发一条事件（携带失效节点 ip:port）。 */
+    private val _pinFallback = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val pinFallback = _pinFallback.asSharedFlow()
+
     @Volatile
     private var appContext: Context? = null
 
@@ -66,18 +86,18 @@ object OurplayRuntime {
     }
 
     @Synchronized
-    fun start(ctx: Context, region: String): Boolean {
+    fun start(ctx: Context, region: String, node: String): Boolean {
         if (process?.alive() == true) return true
         appContext = ctx.applicationContext
         killStale()
         val bin = nativeBinary(ctx)
         if (!verifyBinary(bin)) return false
 
-        val pb = ProcessBuilder(
-            bin.absolutePath,
-            "-listen", LISTEN,
-            "-region", region,
-        ).apply {
+        val args = mutableListOf(bin.absolutePath, "-listen", LISTEN, "-region", region)
+        if (node.isNotBlank()) {
+            args += listOf("-node", node)
+        }
+        val pb = ProcessBuilder(args).apply {
             directory(ctx.filesDir)
             redirectErrorStream(true)
             environment()["HOME"] = ctx.filesDir.absolutePath
@@ -92,7 +112,7 @@ object OurplayRuntime {
         _core.value = CoreStatus()
         _running.value = true
         Thread({ drainLog(started) }, "ourplay-log").apply { isDaemon = true }.start()
-        lastLog = "started region=$region"
+        lastLog = if (node.isBlank()) "started region=$region" else "started region=$region node=$node"
         Log.i(TAG, lastLog)
         return true
     }
@@ -124,6 +144,7 @@ object OurplayRuntime {
 
     private val nodeRe = Regex("""节点 (\S+) region=(\S*) isp=(\S*)""")
     private val readyRe = Regex("""SOCKS5 监听""")
+    private val pinFallbackRe = Regex("""\[node\] 固定节点 (\S+) .*回退自动""")
 
     private fun drainLog(p: Process) {
         try {
@@ -142,6 +163,15 @@ object OurplayRuntime {
                             isp = m.groupValues[3],
                         )
                     }
+                    pinFallbackRe.find(line)?.let { m ->
+                        val addr = m.groupValues[1]
+                        // 回退事实先落盘：UI 不在前台/已销毁时也不能留着失效的固定节点
+                        appContext?.getSharedPreferences("ourplay", Context.MODE_PRIVATE)?.edit()
+                            ?.putString(OurplayVpnService.PREF_NODE, "")
+                            ?.putString(OurplayVpnService.PREF_NODE_FAILED, addr)
+                            ?.apply()
+                        _pinFallback.tryEmit(addr)
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -152,6 +182,47 @@ object OurplayRuntime {
                 _running.value = false
                 _core.value = CoreStatus()
             }
+        }
+    }
+
+    /**
+     * 调 `<bin> -list-nodes -json -region <code>` 取实测节点列表（含 alive/latency）。
+     * 阻塞调用，必须在 IO 线程。CLI 同时把节点快照写到 `$HOME/.ourplay/nodes.json`
+     * （HOME=filesDir，与应用私有目录同源），随后 `-node` 起进程时靠快照解析租约凭据。
+     */
+    fun listNodes(ctx: Context, region: String, timeoutSec: Long = 150): List<NodeInfo> {
+        val bin = nativeBinary(ctx)
+        if (!verifyBinary(bin)) throw IllegalStateException("native binary 不可用")
+        val pb = ProcessBuilder(bin.absolutePath, "-list-nodes", "-json", "-region", region).apply {
+            directory(ctx.filesDir)
+            environment()["HOME"] = ctx.filesDir.absolutePath
+            environment()["OURPLAY_DNS"] = "223.5.5.5:53"
+        }
+        val p = pb.start()
+        val errBuf = StringBuilder()
+        Thread({
+            runCatching { p.errorStream.bufferedReader().forEachLine { errBuf.appendLine(it) } }
+        }, "ourplay-list-err").apply { isDaemon = true }.start()
+        val out = p.inputStream.bufferedReader().use { it.readText() }
+        if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+            p.destroy()
+            throw IllegalStateException("节点探测超时（${timeoutSec}s）")
+        }
+        if (p.exitValue() != 0) {
+            val last = errBuf.lineSequence().lastOrNull { it.isNotBlank() } ?: "exit ${p.exitValue()}"
+            throw IllegalStateException("节点探测失败：$last")
+        }
+        val arr = JSONArray(out)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            NodeInfo(
+                server = o.getString("server"),
+                port = o.getInt("port"),
+                isp = o.optString("isp"),
+                region = o.optString("region"),
+                alive = o.optBoolean("alive"),
+                latencyMs = o.optLong("latency_ms"),
+            )
         }
     }
 

@@ -186,12 +186,13 @@ class PerAppProxyActivity : AppCompatActivity() {
     /** 改选择时 VPN 正在跑 → 先 teardown 再重建，让新路由立即生效。 */
     private fun restartVpnIfRunning() {
         if (!OurplayVpnService.isRunning) return
-        val region = getSharedPreferences("ourplay", MODE_PRIVATE)
-            .getString(OurplayVpnService.PREF_REGION, null) ?: "hk"
+        val prefs = getSharedPreferences("ourplay", MODE_PRIVATE)
+        val region = prefs.getString(OurplayVpnService.PREF_REGION, null) ?: "hk"
+        val node = prefs.getString(OurplayVpnService.PREF_NODE, "").orEmpty()
         OurplayVpnService.stop(this)
         OurplayRuntime.stop()
         // stopService → onDestroy 是异步的，留出 tun 释放的时间再重建
-        handler.postDelayed({ OurplayVpnService.start(this, region) }, 600)
+        handler.postDelayed({ OurplayVpnService.start(this, region, node) }, 600)
         Toast.makeText(this, "已重启 VPN 生效", Toast.LENGTH_SHORT).show()
     }
 }

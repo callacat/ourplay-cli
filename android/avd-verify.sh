@@ -117,8 +117,11 @@ try:
 except Exception:
     sys.exit(1)
 for txt in sys.argv[2:]:
-    m = re.search(
-        rf'text="{re.escape(txt)}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+    if txt.startswith("@id/"):
+        pat = rf'resource-id="[^"]*{re.escape(txt[4:])}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+    else:
+        pat = rf'text="{re.escape(txt)}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+    m = re.search(pat, xml)
     if m:
         x = (int(m.group(1)) + int(m.group(3))) // 2
         y = (int(m.group(2)) + int(m.group(4))) // 2
@@ -202,6 +205,45 @@ if tap_via_uiautomator ui_appearance.xml "外观"; then
     sleep 1
 else
     fail "uiautomator 未找到「外观」入口节点"
+fi
+
+say "节点列表：入口 → 列表页 → 实测延迟/不可用 → 截图"
+# 回到页面顶部：节点入口在地区卡片下方，上面的断言可能已把页面滚到底部
+adb shell input swipe 300 150 300 600 300 >/dev/null 2>&1
+sleep 1
+if tap_via_uiautomator ui_nodeentry.xml "@id/nodeEntry"; then
+    NODES_OPEN=0
+    for i in {1..10}; do
+        if wait_ui_text ui_nodes.xml "自动选择（默认）"; then NODES_OPEN=1; break; fi
+        sleep 2
+    done
+    if [ "$NODES_OPEN" = "1" ]; then
+        echo "PASS: 「节点」入口进入节点列表页（自动选择项可见）"
+        # 探活是真实隧道请求：12 节点并发 8 约 2 批，单节点最长 ~12s，给 150s
+        NODES_READY=0
+        for i in {1..50}; do
+            adb shell uiautomator dump /sdcard/ui_nodes2.xml >/dev/null 2>&1
+            adb pull /sdcard/ui_nodes2.xml /tmp/ui_nodes2.xml >/dev/null 2>&1
+            if grep -qE '加载节点失败|[0-9]+ ms|不可用' /tmp/ui_nodes2.xml 2>/dev/null; then NODES_READY=1; break; fi
+            sleep 3
+        done
+        adb exec-out screencap -p > "$SHOTS/node-list.png" 2>/dev/null
+        echo "screenshot: $SHOTS/node-list.png ($(stat -c%s "$SHOTS/node-list.png" 2>/dev/null || echo 0) bytes)"
+        if grep -q '加载节点失败' /tmp/ui_nodes2.xml 2>/dev/null; then
+            echo "WARN: 节点列表加载失败（AVD 环境到 api.ourplay.com.cn 不通）——截图留证，不计 PASS"
+        elif [ "$NODES_READY" = "1" ]; then
+            N_ROWS=$(grep -oE '[0-9]+ ms|不可用' /tmp/ui_nodes2.xml | wc -l)
+            echo "PASS: 节点列表已渲染实测结果（${N_ROWS} 行延迟/不可用）"
+        else
+            fail "节点列表 150s 内未出现实测结果"
+        fi
+        adb shell input keyevent 4
+        sleep 1
+    else
+        fail "「节点」入口未进入节点列表页"
+    fi
+else
+    fail "uiautomator 未找到「节点」入口"
 fi
 
 say "tap 连接 -> VpnService.prepare 弹窗"

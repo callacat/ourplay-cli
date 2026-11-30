@@ -34,4 +34,19 @@
     <string name="latency_ms">%1$d ms</string>
     <string name="latency_na">—</string>
     <string name="traffic_zero">0 B</string>
+
+    <string name="node_entry_auto">节点 · 自动选择 ›</string>
+    <string name="node_entry_selected">节点 · %1$s ›</string>
+    <string name="nodes_title">选择节点 · %1$s</string>
+    <string name="nodes_back">返回</string>
+    <string name="nodes_probing">正在实测节点延迟…</string>
+    <string name="nodes_hint">实测可用 %1$d / %2$d · 延迟越低越好</string>
+    <string name="nodes_empty">该地区暂无节点</string>
+    <string name="nodes_load_failed">加载节点失败：%1$s</string>
+    <string name="nodes_auto">自动选择（默认）</string>
+    <string name="nodes_auto_desc">按实测延迟自动选最优节点</string>
+    <string name="nodes_unavailable">不可用</string>
+    <string name="nodes_fallback_badge">不可用（已回退自动）</string>
+    <string name="nodes_unknown_isp">未知线路</string>
+    <string name="node_fallback">节点 %1$s 不可用，已回退自动选择</string>
 </resources>

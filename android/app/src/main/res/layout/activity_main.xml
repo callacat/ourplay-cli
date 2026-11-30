@@ -134,6 +134,24 @@
         android:gravity="center"
         android:orientation="horizontal" />
 
+    <!-- 节点入口：点开当前地区的节点列表；长按地区卡片同样可进入 -->
+    <TextView
+        android:id="@+id/nodeEntry"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="4dp"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingStart="12dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="8dp"
+        android:text="@string/node_entry_auto"
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp" />
+
     <!-- 弹性留白 -->
     <Space
         android:layout_width="match_parent"

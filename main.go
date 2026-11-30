@@ -29,6 +29,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,24 +232,27 @@ func signToken(c, n, ri, ticket, ts string) uint32 {
 // ---------------------------------------------------------------- 会话
 
 type pool struct {
-	mu      sync.RWMutex
-	pkg     string
-	region  string
-	device  deviceProfile
-	devHex  string
-	token   string
-	guestid int
-	nodes   []node
-	cur     node
-	ticket  string
-	zs      zsAPI
-	loadErr error
-	http    *http.Client
+	mu       sync.RWMutex
+	pkg      string
+	region   string
+	pin      string // 固定节点 ip:port（-node），空=自动选择；探活失败时清空回退自动
+	nodeFile string // 节点快照文件（-list-nodes 写入，-node 解析凭据用）
+	pinned   *node  // 固定节点解析结果（实时目录或快照）
+	device   deviceProfile
+	devHex   string
+	token    string
+	guestid  int
+	nodes    []node
+	cur      node
+	ticket   string
+	zs       zsAPI
+	loadErr  error
+	http     *http.Client
 }
 
-func newPool(pkg, region string) *pool {
+func newPool(pkg, region, pin, nodeFile string) *pool {
 	return &pool{
-		pkg: pkg, region: region,
+		pkg: pkg, region: region, pin: pin, nodeFile: nodeFile,
 		device: newDeviceProfile(pkg),
 		devHex: randomHex(8),
 		http:   &http.Client{Timeout: 20 * time.Second},
@@ -415,12 +420,27 @@ func randUint32() uint32 {
 }
 
 // candidates 按地区返回候选节点（保持服务端下发顺序）；region 支持逗号多选，auto/空 = 全部。
+// 设了固定节点（-node）时只返回该节点：手动节点直接用它，不再轮询其它候选。
 func (p *pool) candidates() ([]node, error) {
 	p.mu.RLock()
 	all := p.nodes
+	pin := p.pin
+	pinned := p.pinned
 	p.mu.RUnlock()
 	if len(all) == 0 {
 		return nil, errors.New("节点池为空")
+	}
+	if pin != "" {
+		// 快照解析出的节点可能不在本次目录里（服务端每次只下发随机子集），优先用它。
+		if pinned != nil && pinned.addr() == pin {
+			return []node{*pinned}, nil
+		}
+		for _, n := range all {
+			if n.addr() == pin {
+				return []node{n}, nil
+			}
+		}
+		return nil, fmt.Errorf("固定节点 %s 不在节点目录中", pin)
 	}
 	if p.region == "" || p.region == "auto" {
 		return all, nil
@@ -429,7 +449,7 @@ func (p *pool) candidates() ([]node, error) {
 	for _, w := range strings.Split(strings.ToLower(p.region), ",") {
 		w = strings.TrimSpace(w)
 		for _, n := range all {
-			if strings.EqualFold(n.Region, w) {
+			if strings.EqualFold(w, n.Region) {
 				out = append(out, n)
 			}
 		}
@@ -440,6 +460,102 @@ func (p *pool) candidates() ([]node, error) {
 	return out, nil
 }
 
+// findNode 在目录里按 ip:port 查节点（含该节点的密码/地区等隧道参数）。
+func (p *pool) findNode(addr string) (node, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, n := range p.nodes {
+		if n.addr() == addr {
+			return n, true
+		}
+	}
+	return node{}, false
+}
+
+// findNodeInFile 从 -list-nodes 落盘的快照里按 ip:port 查节点。
+// 服务端每次取目录只下发随机子集（实测 5 次并集 56 个、两两几乎无重合），
+// 选了节点后另起进程连接时该地址通常已不在新目录里，只能靠快照里的租约凭据。
+func findNodeInFile(path, addr string) (node, bool) {
+	if path == "" {
+		return node{}, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return node{}, false
+	}
+	var cached []cachedNode
+	if err := json.Unmarshal(b, &cached); err != nil {
+		return node{}, false
+	}
+	for _, c := range cached {
+		n := node{Host: c.Server, Port: c.Port, Password: c.Password, Method: c.Method, Region: c.Region, ISP: c.ISP}
+		if n.addr() == addr {
+			return n, true
+		}
+	}
+	return node{}, false
+}
+
+// cachedNode 是节点快照的单条记录：含短租约隧道凭据，仅写本地 0600 文件，不进 stdout。
+type cachedNode struct {
+	Server   string `json:"server"`
+	Port     int    `json:"port"`
+	Password string `json:"password"`
+	Method   string `json:"method"`
+	Region   string `json:"region"`
+	ISP      string `json:"isp"`
+}
+
+// writeNodeSnapshot 把本次目录（全量节点，含租约凭据）原子写入 path，权限 0600。
+func writeNodeSnapshot(path string, nodes []node) error {
+	if path == "" {
+		return nil
+	}
+	cached := make([]cachedNode, 0, len(nodes))
+	for _, n := range nodes {
+		cached = append(cached, cachedNode{
+			Server: n.Host, Port: n.Port, Password: n.Password,
+			Method: n.Method, Region: n.Region, ISP: n.ISP,
+		})
+	}
+	b, err := json.MarshalIndent(cached, "", "  ")
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// defaultNodeFile 是 -node-file 的默认位置（Android 壳会显式传私有目录路径）。
+func defaultNodeFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), "ourplay-nodes.json")
+	}
+	return filepath.Join(home, ".ourplay", "nodes.json")
+}
+
+func (p *pool) pinAddr() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.pin
+}
+
+func (p *pool) clearPin() {
+	p.mu.Lock()
+	p.pin = ""
+	p.pinned = nil
+	p.mu.Unlock()
+}
+
 func (p *pool) regions() []string {
 	seen := map[string]bool{}
 	var out []string
@@ -447,6 +563,22 @@ func (p *pool) regions() []string {
 		if n.Region != "" && !seen[n.Region] {
 			seen[n.Region] = true
 			out = append(out, n.Region)
+		}
+	}
+	return out
+}
+
+// filterByRegion 按单个地区过滤（空/auto = 全部），保持服务端下发顺序。
+// 无 region 字段的节点只在 auto 时返回（它们无法归属到某张地区卡片）。
+func filterByRegion(nodes []node, region string) []node {
+	want := strings.TrimSpace(region)
+	if want == "" || strings.EqualFold(want, "auto") {
+		return append([]node(nil), nodes...)
+	}
+	out := make([]node, 0, len(nodes))
+	for _, n := range nodes {
+		if strings.EqualFold(n.Region, want) {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -482,18 +614,48 @@ func (p *pool) resolve(ctx context.Context) error {
 // resolveOnce 完成一轮「登录 -> 目录 -> 取票 -> 探活选节点」。
 // 探活是必要的：节点 TCP 能连上但隧道不回数据的情况很常见，不试跑一遍会挑到死节点。
 // 全候选探活失败时不覆盖当前节点（保留可用旧节点），由 healthLoop 继续自愈。
+// 设了固定节点时先探活它；失败/已下线则明确记日志并清空 pin，回退自动选择。
 func (p *pool) resolveOnce(ctx context.Context) error {
 	if err := p.pkgNode(ctx); err != nil {
-		return err
-	}
-	cands, err := p.candidates()
-	if err != nil {
 		return err
 	}
 	if err := p.fetchTicket(ctx); err != nil {
 		return err
 	}
 	_, ticket := p.snapshot()
+
+	if pin := p.pinAddr(); pin != "" {
+		n, ok := p.findNode(pin)
+		from := "目录"
+		if !ok {
+			if sn, sok := findNodeInFile(p.nodeFile, pin); sok {
+				n, ok, from = sn, true, "快照"
+			}
+		}
+		if !ok {
+			log.Printf("[node] 固定节点 %s 不在当前节点目录/快照中，回退自动选择", pin)
+			p.clearPin()
+		} else if perr := p.probe(ctx, n, ticket); perr != nil {
+			log.Printf("[node] 固定节点 %s 探活失败（%v，来源%s），回退自动选择", pin, perr, from)
+			p.clearPin()
+		} else {
+			prev, _ := p.snapshot()
+			p.mu.Lock()
+			p.cur = n
+			p.pinned = &n
+			p.loadErr = nil
+			p.mu.Unlock()
+			if prev.addr() != n.addr() || prev.Password == "" {
+				log.Printf("[node] 使用固定节点 %s（来源%s）region=%s isp=%s", n.addr(), from, n.Region, n.ISP)
+			}
+			return nil
+		}
+	}
+
+	cands, err := p.candidates()
+	if err != nil {
+		return err
+	}
 	limit := len(cands)
 	if limit > maxProbe {
 		limit = maxProbe
@@ -545,6 +707,46 @@ func (p *pool) snapshot() (node, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.cur, p.ticket
+}
+
+// nodeInfo 是 `-list-nodes -json` 的单条输出。不含密码等隧道参数，只给展示/选点用的信息。
+type nodeInfo struct {
+	Server    string `json:"server"`
+	Port      int    `json:"port"`
+	ISP       string `json:"isp"`
+	Region    string `json:"region"`
+	Alive     bool   `json:"alive"`
+	LatencyMS int64  `json:"latency_ms"`
+}
+
+const listProbeConcurrency = 8
+
+// probeNodes 并发实测每个节点（真实隧道 + HEAD /generate_204），返回含 alive/latency_ms 的结果。
+// 顺序与输入一致；不能只列目录，死节点必须 alive=false。
+func (p *pool) probeNodes(ctx context.Context, nodes []node) []nodeInfo {
+	_, ticket := p.snapshot()
+	infos := make([]nodeInfo, len(nodes))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, listProbeConcurrency)
+	for i := range nodes {
+		n := nodes[i]
+		infos[i] = nodeInfo{Server: n.Host, Port: n.Port, ISP: n.ISP, Region: n.Region}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			pc, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			start := time.Now()
+			if err := p.probe(pc, n, ticket); err == nil {
+				infos[i].Alive = true
+				infos[i].LatencyMS = time.Since(start).Milliseconds()
+			}
+		}(i)
+	}
+	wg.Wait()
+	return infos
 }
 
 func (p *pool) refreshLoop(ctx context.Context, every time.Duration) {
@@ -1026,15 +1228,18 @@ func relay(a, b net.Conn) {
 
 func main() {
 	var (
-		listen  = flag.String("listen", "127.0.0.1:1080", "SOCKS5 监听地址")
-		region  = flag.String("region", "auto", "地区代码，auto 或逗号多选（hk,jp,tw,us）")
-		auth    = flag.String("auth", "", "SOCKS5 认证 user:pass，空=不认证")
-		pkg     = flag.String("pkg", "com.proxima.dfm", "取节点目录用的包名")
-		refresh = flag.Duration("refresh", 15*time.Minute, "节点刷新间隔，0=不刷新")
-		verbose = flag.Bool("v", true, "详细日志")
-		list    = flag.Bool("list-nodes", false, "打印节点后退出")
-		regions = flag.Bool("list-regions", false, "打印地区代码后退出")
-		ver     = flag.Bool("version", false, "打印版本")
+		listen   = flag.String("listen", "127.0.0.1:1080", "SOCKS5 监听地址")
+		region   = flag.String("region", "auto", "地区代码，auto 或逗号多选（hk,jp,tw,us）")
+		nodePin  = flag.String("node", "", "固定节点 ip:port，跳过自动选择（探活失败回退自动 + 日志）")
+		nodeFile = flag.String("node-file", defaultNodeFile(), "节点快照文件：-list-nodes 写入（0600），-node 从这里解析凭据")
+		auth     = flag.String("auth", "", "SOCKS5 认证 user:pass，空=不认证")
+		pkg      = flag.String("pkg", "com.proxima.dfm", "取节点目录用的包名")
+		refresh  = flag.Duration("refresh", 15*time.Minute, "节点刷新间隔，0=不刷新")
+		verbose  = flag.Bool("v", true, "详细日志")
+		list     = flag.Bool("list-nodes", false, "打印节点后退出")
+		asJSON   = flag.Bool("json", false, "配合 -list-nodes：输出 JSON（alive/latency_ms 为实测探活值）")
+		regions  = flag.Bool("list-regions", false, "打印地区代码后退出")
+		ver      = flag.Bool("version", false, "打印版本")
 	)
 	flag.Parse()
 
@@ -1043,7 +1248,7 @@ func main() {
 		return
 	}
 
-	p := newPool(*pkg, *region)
+	p := newPool(*pkg, *region, *nodePin, *nodeFile)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -1057,19 +1262,32 @@ func main() {
 			}
 			return
 		}
-		want := *region
-		if want == "" || want == "auto" {
-			want = ""
+		chosen := filterByRegion(p.nodes, *region)
+		// 落盘全量目录快照：-node 另起进程时靠它解析节点凭据（服务端目录是随机子集）。
+		if err := writeNodeSnapshot(*nodeFile, p.nodes); err != nil {
+			log.Printf("[list] 写节点快照失败（-node 将只能匹配实时目录）: %v", err)
 		}
-		for _, n := range p.nodes {
-			if want != "" && !strings.EqualFold(n.Region, want) {
-				continue
+		if *asJSON {
+			// 探活需要 zs 票据；Alive/LatencyMS 全部来自真实隧道请求，不是目录字段。
+			if err := p.fetchTicket(ctx); err != nil {
+				log.Fatalf("取票失败（-json 探活需要）: %v", err)
 			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(p.probeNodes(ctx, chosen)); err != nil {
+				log.Fatalf("输出 JSON 失败: %v", err)
+			}
+			return
+		}
+		for _, n := range chosen {
 			fmt.Printf("%-21s %-6s %-8s %s\n", n.addr(), n.Region, n.ISP, n.Method)
 		}
 		return
 	}
 
+	if *nodePin != "" {
+		log.Printf("[node] 固定节点 %s（-node），跳过自动选择", *nodePin)
+	}
 	if err := p.resolve(ctx); err != nil {
 		// 不退出：SOCKS5 照常监听，healthLoop 后台持续自愈（服务端抖动窗口结束后自动恢复）。
 		log.Printf("[startup] 初始取节点失败（后台重试中）: %v", err)

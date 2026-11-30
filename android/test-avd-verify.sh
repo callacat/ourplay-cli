@@ -31,7 +31,7 @@ ROW_Y1=900
 ROW_Y2=$((ROW_Y1 + ROW_H))
 AR_Y1=$((ROW_Y2 + 16))
 AR_Y2=$((AR_Y1 + ROW_H))
-FIXTURE="<?xml version=\"1.0\"?><hierarchy><node text=\"连接\" bounds=\"[0,0][100,100]\"/><node text=\"分应用代理\" bounds=\"[0,900][1080,$ROW_Y2]\"/><node text=\"外观\" bounds=\"[0,$AR_Y1][1080,$AR_Y2]\"/><node text=\"仅选中应用走 VPN\" bounds=\"[0,0][100,100]\"/><node text=\"白天\" bounds=\"[0,0][50,50]\"/><node text=\"夜间\" bounds=\"[0,0][50,50]\"/><node resource-id=\"com.callacat.ourplay:id/perAppRow\" clickable=\"true\" bounds=\"[24,900][1056,$ROW_Y2]\"/><node resource-id=\"com.callacat.ourplay:id/appearanceRow\" clickable=\"true\" bounds=\"[24,$AR_Y1][1056,$AR_Y2]\"/></hierarchy>"
+FIXTURE="<?xml version=\"1.0\"?><hierarchy><node text=\"连接\" bounds=\"[0,0][100,100]\"/><node text=\"分应用代理\" bounds=\"[0,900][1080,$ROW_Y2]\"/><node text=\"外观\" bounds=\"[0,$AR_Y1][1080,$AR_Y2]\"/><node text=\"仅选中应用走 VPN\" bounds=\"[0,0][100,100]\"/><node text=\"白天\" bounds=\"[0,0][50,50]\"/><node text=\"夜间\" bounds=\"[0,0][50,50]\"/><node text=\"自动选择（默认）\" bounds=\"[0,100][500,180]\"/><node text=\"62 ms\" bounds=\"[600,200][900,260]\"/><node resource-id=\"com.callacat.ourplay:id/nodeEntry\" clickable=\"true\" bounds=\"[24,700][1056,780]\"/><node resource-id=\"com.callacat.ourplay:id/perAppRow\" clickable=\"true\" bounds=\"[24,900][1056,$ROW_Y2]\"/><node resource-id=\"com.callacat.ourplay:id/appearanceRow\" clickable=\"true\" bounds=\"[24,$AR_Y1][1056,$AR_Y2]\"/></hierarchy>"
 case "$*" in
   *"uiautomator dump"*) printf '%s' "$FIXTURE" > /tmp/__avd_fixture.xml; exit 0 ;;
   *"wm density"*) echo "Physical density: 480"; exit 0 ;;

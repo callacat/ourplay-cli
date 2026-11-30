@@ -63,9 +63,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var trafficText: TextView
     private lateinit var perAppText: TextView
     private lateinit var appearanceText: TextView
+    private lateinit var nodeEntry: TextView
     private lateinit var versionText: TextView
 
     private var selectedRegion: Region = Regions.ALL.first()
+    /** 固定的节点 ip:port；空 = 自动选择（默认）。 */
+    private var selectedNode: String = ""
     private var wantVpn = false
     private var latencyMs: Int? = null
     private var latencyJob: Job? = null
@@ -123,14 +126,18 @@ class MainActivity : AppCompatActivity() {
         trafficText = findViewById(R.id.trafficText)
         perAppText = findViewById(R.id.perAppText)
         appearanceText = findViewById(R.id.appearanceText)
+        nodeEntry = findViewById(R.id.nodeEntry)
         versionText = findViewById(R.id.versionText)
 
         versionText.text = getString(R.string.version, BuildConfig.VERSION_NAME.trimStart('v'))
         selectedRegion = Regions.byCode(prefs().getString(OurplayVpnService.PREF_REGION, null))
+        selectedNode = prefs().getString(OurplayVpnService.PREF_NODE, "").orEmpty()
 
         buildRegionCards()
         buildRegionDots()
         regionScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateScrollHint() }
+        nodeEntry.setOnClickListener { openNodeList(selectedRegion) }
+        renderNodeEntry()
         perAppText.text = PerAppConfig.detail(this)
         findViewById<View>(R.id.perAppRow).setOnClickListener {
             startActivity(Intent(this, PerAppProxyActivity::class.java))
@@ -162,6 +169,20 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
         }
+        lifecycleScope.launch {
+            OurplayRuntime.pinFallback.collect { addr ->
+                if (selectedNode.isNotEmpty()) {
+                    selectedNode = ""
+                    renderNodeEntry()
+                    render()
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.node_fallback, addr),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
         startTicker()
         if (OurplayRuntime.running || OurplayVpnService.isRunning) {
             wantVpn = true
@@ -176,6 +197,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (::perAppText.isInitialized) perAppText.text = PerAppConfig.detail(this)
         if (::appearanceText.isInitialized) renderAppearance()
+        if (::nodeEntry.isInitialized) {
+            selectedNode = prefs().getString(OurplayVpnService.PREF_NODE, "").orEmpty()
+            renderNodeEntry()
+        }
         render()
         if (!updateChecked) {
             updateChecked = true
@@ -212,6 +237,11 @@ class MainActivity : AppCompatActivity() {
             v.findViewById<TextView>(R.id.regionName).text = region.name
             val latency = v.findViewById<TextView>(R.id.regionLatency)
             v.setOnClickListener { onRegionClicked(region) }
+            // 长按地区卡片 = 直接看该地区的节点列表
+            v.setOnLongClickListener {
+                openNodeList(region)
+                true
+            }
             regionRow.addView(v)
             cards[region.code] = RegionCard(region, v, latency)
         }
@@ -221,17 +251,46 @@ class MainActivity : AppCompatActivity() {
     private fun onRegionClicked(region: Region) {
         if (selectedRegion.code == region.code) return
         selectedRegion = region
-        prefs().edit().putString(OurplayVpnService.PREF_REGION, region.code).apply()
+        // 固定节点属于旧地区，切地区即回到「自动选择」
+        selectedNode = ""
+        prefs().edit()
+            .putString(OurplayVpnService.PREF_REGION, region.code)
+            .putString(OurplayVpnService.PREF_NODE, "")
+            .apply()
         latencyMs = null
+        renderNodeEntry()
         render()
         if (wantVpn) {
             // 切换地区 = 重建隧道（Go 进程重启带新 -region）
             Log.i(TAG, "region switch -> restart tunnel: ${region.code}")
-            onStopClicked()
-            lifecycleScope.launch {
-                delay(500)
-                onStartClicked()
-            }
+            restartTunnel()
+        }
+    }
+
+    /** 地区/节点变化后重建隧道：停旧进程 → 500ms → 以新参数重启。 */
+    private fun restartTunnel() {
+        onStopClicked()
+        lifecycleScope.launch {
+            delay(500)
+            onStartClicked()
+        }
+    }
+
+    // ---------------------------------------------------------------- 节点列表
+
+    private fun openNodeList(region: Region) {
+        startActivityForResult(
+            Intent(this, NodesActivity::class.java).putExtra(NodesActivity.EXTRA_REGION, region.code),
+            REQ_NODES,
+        )
+    }
+
+    private fun renderNodeEntry() {
+        if (!::nodeEntry.isInitialized) return
+        nodeEntry.text = if (selectedNode.isEmpty()) {
+            getString(R.string.node_entry_auto)
+        } else {
+            getString(R.string.node_entry_selected, selectedNode)
         }
     }
 
@@ -378,6 +437,7 @@ class MainActivity : AppCompatActivity() {
             connecting -> getString(R.string.status_connecting)
             else -> getString(R.string.session_idle)
         }
+        renderNodeEntry()
         renderCards()
     }
 
@@ -605,7 +665,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpn() {
-        OurplayVpnService.start(this, selectedRegion.code)
+        OurplayVpnService.start(this, selectedRegion.code, selectedNode)
         // 授权弹窗之后才引导电池白名单，避免两层对话框叠加
         if (!isIgnoringBatteryOptimizations()) {
             runCatching {
@@ -639,8 +699,27 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.status_auth_denied, Toast.LENGTH_SHORT).show()
             }
         }
+        if (requestCode == REQ_NODES && resultCode == RESULT_OK) {
+            onNodePicked(data)
+        }
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    /** 节点列表返回：地区/节点有变化则更新选择；已连接时重建隧道让新节点生效。 */
+    private fun onNodePicked(data: Intent?) {
+        val region = Regions.byCode(data?.getStringExtra(NodesActivity.EXTRA_REGION))
+        val addr = prefs().getString(OurplayVpnService.PREF_NODE, "").orEmpty()
+        val regionChanged = region.code != selectedRegion.code
+        if (!regionChanged && addr == selectedNode) return
+        if (regionChanged) {
+            selectedRegion = region
+            prefs().edit().putString(OurplayVpnService.PREF_REGION, region.code).apply()
+        }
+        selectedNode = addr
+        latencyMs = null
+        render()
+        if (wantVpn) restartTunnel()
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean = runCatching {
@@ -650,5 +729,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "ourplay-main"
         private const val REQ_VPN = 1001
+        private const val REQ_NODES = 1002
     }
 }

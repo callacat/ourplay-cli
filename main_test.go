@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -77,5 +80,95 @@ func TestCollectNodesFindsNested(t *testing.T) {
 	}
 	if us == nil || us.Port != 443 || us.Region != "us" {
 		t.Fatalf("us 节点解析错误: %+v", got)
+	}
+}
+
+func TestFilterByRegion(t *testing.T) {
+	nodes := []node{
+		{Host: "1.1.1.1", Port: 1, Region: "hk"},
+		{Host: "2.2.2.2", Port: 2, Region: "us"},
+		{Host: "3.3.3.3", Port: 3, Region: ""},
+		{Host: "4.4.4.4", Port: 4, Region: "HK"},
+	}
+	if got := filterByRegion(nodes, "hk"); len(got) != 2 {
+		t.Fatalf("hk 过滤得到 %d 个，期望 2（大小写不敏感）: %+v", len(got), got)
+	}
+	if got := filterByRegion(nodes, "auto"); len(got) != 4 {
+		t.Fatalf("auto 应返回全部 4 个，实际 %d", len(got))
+	}
+	// 无 region 的节点不能出现在具体地区列表里
+	for _, n := range filterByRegion(nodes, "us") {
+		if n.Region == "" {
+			t.Fatalf("us 过滤混入了无 region 节点: %+v", n)
+		}
+	}
+}
+
+func TestCandidatesPin(t *testing.T) {
+	p := &pool{
+		region: "us",
+		pin:    "1.1.1.1:30001",
+		nodes: []node{
+			{Host: "1.1.1.1", Port: 30001, Region: "hk"},
+			{Host: "2.2.2.2", Port: 30002, Region: "us"},
+		},
+	}
+	got, err := p.candidates()
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	// 固定节点优先于地区：手动指定就该用它，不能被 -region 过滤掉
+	if len(got) != 1 || got[0].addr() != p.pin {
+		t.Fatalf("固定节点应只返回 %s，实际 %+v", p.pin, got)
+	}
+
+	p.pin = "9.9.9.9:1"
+	if _, err := p.candidates(); err == nil {
+		t.Fatal("固定节点不在目录中时应报错")
+	}
+
+	// 快照解析出的节点不在实时目录里，但 candidates 仍应返回它（直接用它，不轮询）
+	p.pin = "5.5.5.5:1"
+	p.pinned = &node{Host: "5.5.5.5", Port: 1, Region: "jp"}
+	got, err = p.candidates()
+	if err != nil || len(got) != 1 || got[0].addr() != p.pin {
+		t.Fatalf("快照固定节点应被返回: %+v err=%v", got, err)
+	}
+}
+
+func TestNodeSnapshotRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	nodes := []node{{Host: "1.2.3.4", Port: 30001, Password: "pw", Method: "aes-256-gcm", Region: "hk", ISP: "联通"}}
+	if err := writeNodeSnapshot(path, nodes); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("快照权限 %v，期望 0600", fi.Mode().Perm())
+	}
+	got, ok := findNodeInFile(path, "1.2.3.4:30001")
+	if !ok || got.Password != "pw" || got.Region != "hk" || got.ISP != "联通" {
+		t.Fatalf("快照查节点失败: %+v ok=%v", got, ok)
+	}
+	if _, ok := findNodeInFile(path, "9.9.9.9:1"); ok {
+		t.Fatal("不存在的地址不应命中")
+	}
+}
+
+func TestNodeInfoJSONShape(t *testing.T) {
+	b, err := json.Marshal(nodeInfo{Server: "1.2.3.4", Port: 30001, ISP: "联通", Region: "hk", Alive: true, LatencyMS: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"server"`, `"port"`, `"isp"`, `"region"`, `"alive"`, `"latency_ms"`} {
+		if !bytes.Contains(b, []byte(key)) {
+			t.Fatalf("JSON 缺字段 %s: %s", key, b)
+		}
+	}
+	if bytes.Contains(b, []byte("password")) {
+		t.Fatalf("JSON 不得包含密码: %s", b)
 	}
 }

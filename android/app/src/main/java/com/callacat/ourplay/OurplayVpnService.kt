@@ -46,7 +46,9 @@ class OurplayVpnService : VpnService() {
         val region = intent?.getStringExtra(EXTRA_REGION)
             ?: prefs().getString(PREF_REGION, "hk")
             ?: "hk"
-        if (!OurplayRuntime.start(this, region)) {
+        val node = intent?.getStringExtra(EXTRA_NODE)
+            ?: prefs().getString(PREF_NODE, "").orEmpty()
+        if (!OurplayRuntime.start(this, region, node)) {
             Log.e(TAG, "core start failed, cleaning up")
             sendBroadcast(Intent(ACTION_CORE_FAILED))
             teardown()
@@ -54,7 +56,7 @@ class OurplayVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        Log.i(TAG, "core started region=$region")
+        Log.i(TAG, "core started region=$region node=${node.ifEmpty { "auto" }}")
         return START_STICKY
     }
 
@@ -236,7 +238,11 @@ class OurplayVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.callacat.ourplay.action.STOP"
         private const val EXTRA_REGION = "region"
+        private const val EXTRA_NODE = "node"
         const val PREF_REGION = "region"
+        const val PREF_NODE = "node"
+        /** 固定节点失效回退自动后留痕：节点列表页据此把该节点标红一次。 */
+        const val PREF_NODE_FAILED = "node_failed"
 
         private const val DNS_PRIMARY = "223.5.5.5"
         private const val DNS_FALLBACK = "1.1.1.1"
@@ -250,11 +256,15 @@ class OurplayVpnService : VpnService() {
         var isRunning = false
             private set
 
-        fun start(context: Context, region: String) {
+        fun start(context: Context, region: String, node: String) {
             context.getSharedPreferences("ourplay", Context.MODE_PRIVATE)
-                .edit().putString(PREF_REGION, region).apply()
+                .edit()
+                .putString(PREF_REGION, region)
+                .putString(PREF_NODE, node)
+                .apply()
             val i = Intent(context, OurplayVpnService::class.java)
                 .putExtra(EXTRA_REGION, region)
+                .putExtra(EXTRA_NODE, node)
             context.startForegroundService(i)
         }
 

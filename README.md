@@ -34,6 +34,8 @@ curl -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace
 |---|---|---|
 | `-listen` | `127.0.0.1:1080` | SOCKS5 监听地址 |
 | `-region` | `auto` | 地区代码，支持逗号多选（`hk,jp,tw,us`） |
+| `-node` | 空 | 固定节点 `ip:port`，跳过自动选择；探活失败/已下线则回退自动并打日志 |
+| `-node-file` | `~/.ourplay/nodes.json` | 节点快照文件：`-list-nodes` 写入（0600），`-node` 从这里解析租约凭据 |
 | `-auth` | 空 | SOCKS5 用户名密码认证 `user:pass` |
 | `-pkg` | `com.proxima.dfm` | 取节点目录用的包名 |
 | `-refresh` | `15m` | 节点刷新间隔，`0` = 不刷新 |
@@ -42,9 +44,26 @@ curl -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace
 辅助命令：
 
 ```bash
-./ourplay-cli -list-regions            # 服务端当前提供的地区
-./ourplay-cli -list-nodes -region hk   # 该地区节点（含 ISP/加密方式）
+./ourplay-cli -list-regions                  # 服务端当前提供的地区
+./ourplay-cli -list-nodes -region hk         # 该地区节点（含 ISP/加密方式）
+./ourplay-cli -list-nodes -json -region hk   # 机器可读 + 真实探活（alive/latency_ms）
 ./ourplay-cli -version
+```
+
+### 指定节点（`-node`）
+
+服务端每次取目录只下发**随机短租约子集**（实测同一地区 5 次调用并集 56 个、两两几乎无重合），
+所以「先列节点、再另起进程连接」时，选中的地址通常已不在新目录里。处理方式：
+
+1. `-list-nodes`（含 `-json`）把本次全量目录写入 `-node-file`（默认 `~/.ourplay/nodes.json`，权限 0600，
+   含短租约隧道凭据，勿外传）；
+2. `-node <ip:port>` 先查实时目录，查不到再查快照，用快照里的凭据建隧道；
+3. 实时目录与快照都找不到、或探活失败 → 打印 `[node] 固定节点 … 回退自动选择`，按原逻辑自动选路；
+4. 固定节点生效后不再轮询其它候选（`candidates()` 只返回它），失效时自动回退。
+
+```bash
+./ourplay-cli -list-nodes -json -region hk        # 同时写快照
+./ourplay-cli -listen 127.0.0.1:1080 -node 1.2.3.4:30001
 ```
 
 ## 构建
@@ -74,6 +93,8 @@ done
 - **白天/夜间主题**：跟随系统默认，可在首页「外观」切 跟随系统/白天/夜间（`AppCompatDelegate` + SharedPreferences，切换即时生效）；
   颜色走 `values/colors.xml`（白天）与 `values-night/colors.xml`（夜间）两套；白天按钮降饱和、发光改柔和阴影
 - 地区列表带滚动暗示：左右渐变遮罩 + 分页点（点按跳转），一眼可见共 7 个地区
+- **节点列表**：地区卡片下方「节点 · 自动选择」入口（长按地区卡片同效），列出该地区节点
+  （ISP / `ip:port` / 实测延迟；不可用灰显），选中持久化；固定节点失效自动回退「自动选择」
 - **分应用代理**：默认全量；可在「分应用代理」页勾选模式（仅选中应用走 VPN），列表带搜索，改选自动重启 VPN
 - **检查更新**：首页版本号可点，有新版本显示 `v旧 → v新` 并可跳转下载；
   版本源由构建期 `-PupdateFeedUrl=<URL>` 注入（`BuildConfig.UPDATE_FEED_URL`），
