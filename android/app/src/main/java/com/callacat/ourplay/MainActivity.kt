@@ -8,12 +8,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -199,6 +201,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         startTicker()
+        requestNotificationPermissionIfNeeded()
         if (OurplayRuntime.running || OurplayVpnService.isRunning) {
             wantVpn = true
             render()
@@ -902,9 +905,20 @@ class MainActivity : AppCompatActivity() {
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
     }.getOrDefault(true)
 
+    /** Android 13+ 未授权时前台服务通知不会展示（实测 importance=NONE），首次进入申请。 */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+    }
+
     companion object {
         private const val TAG = "ourplay-main"
         private const val REQ_VPN = 1001
         private const val REQ_NODES = 1002
+        private const val REQ_NOTIF = 1003
     }
 }
