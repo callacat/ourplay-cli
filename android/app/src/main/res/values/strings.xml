@@ -27,6 +27,11 @@
     <string name="update_latest">已是最新版本</string>
     <string name="update_failed">检查更新失败（网络不可用）</string>
     <string name="perapp_entry">分应用代理</string>
+    <string name="appearance_title">外观</string>
+    <string name="appearance_row">外观：%1$s</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_day">白天</string>
+    <string name="appearance_night">夜间</string>
     <string name="latency_ms">%1$d ms</string>
     <string name="latency_na">—</string>
     <string name="traffic_zero">0 B</string>

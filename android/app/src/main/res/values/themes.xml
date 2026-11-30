@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 深色单页：全局强制暗色，不随系统切换 -->
-    <style name="Theme.Ourplay" parent="Theme.Material3.Dark.NoActionBar">
+    <!-- 白天/夜间跟随系统 + 应用内三档覆盖（外观入口）；颜色全部走 @color 的 values/values-night 两套 -->
+    <style name="Theme.Ourplay" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/bg_root</item>
         <item name="colorPrimary">@color/brand_start</item>
         <item name="colorOnPrimary">#FFFFFF</item>
@@ -9,6 +9,7 @@
         <item name="colorOnSurface">@color/text_primary</item>
         <item name="android:statusBarColor">@color/bg_root</item>
         <item name="android:navigationBarColor">@color/bg_root</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

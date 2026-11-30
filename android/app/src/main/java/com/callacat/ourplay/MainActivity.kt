@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +27,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -60,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var durationText: TextView
     private lateinit var trafficText: TextView
     private lateinit var perAppText: TextView
+    private lateinit var appearanceText: TextView
     private lateinit var versionText: TextView
 
     private var selectedRegion: Region = Regions.ALL.first()
@@ -119,6 +122,7 @@ class MainActivity : AppCompatActivity() {
         durationText = findViewById(R.id.durationText)
         trafficText = findViewById(R.id.trafficText)
         perAppText = findViewById(R.id.perAppText)
+        appearanceText = findViewById(R.id.appearanceText)
         versionText = findViewById(R.id.versionText)
 
         versionText.text = getString(R.string.version, BuildConfig.VERSION_NAME.trimStart('v'))
@@ -131,12 +135,15 @@ class MainActivity : AppCompatActivity() {
         perAppText.setOnClickListener {
             startActivity(Intent(this, PerAppProxyActivity::class.java))
         }
+        renderAppearance()
+        appearanceText.setOnClickListener { showAppearanceDialog() }
         if (BuildConfig.UPDATE_FEED_URL.isNotBlank()) {
             versionText.setOnClickListener { onVersionClicked() }
         }
         connectButton.setOnClickListener {
             if (wantVpn || OurplayRuntime.running) onStopClicked() else onStartClicked()
         }
+        connectGlow.alpha = if (isNight) 0.22f else 0f
 
         registerReceiver(
             vpnStateReceiver,
@@ -168,6 +175,7 @@ class MainActivity : AppCompatActivity() {
             wantVpn = true
         }
         if (::perAppText.isInitialized) perAppText.text = PerAppConfig.summary(this)
+        if (::appearanceText.isInitialized) renderAppearance()
         render()
         if (!updateChecked) {
             updateChecked = true
@@ -288,7 +296,7 @@ class MainActivity : AppCompatActivity() {
             setColor(
                 ContextCompat.getColor(
                     this@MainActivity,
-                    if (active) R.color.brand_start else R.color.stroke_card,
+                    if (active) R.color.brand_end else R.color.dot_inactive,
                 ),
             )
         }
@@ -410,7 +418,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderVersion(info: UpdateChecker.Info) {
         if (info.hasUpdate && info.latest.isNotBlank()) {
             versionText.text = getString(R.string.version_update, info.current, info.latest)
-            versionText.setTextColor(ContextCompat.getColor(this, R.color.brand_start))
+            // 用 brand_end 而非 brand_start：白天白底上紫端对比度更高（#8B5CF6 vs #5B8CFF）
+            versionText.setTextColor(ContextCompat.getColor(this, R.color.brand_end))
         } else {
             versionText.text = getString(R.string.version, info.current)
             versionText.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
@@ -420,6 +429,34 @@ class MainActivity : AppCompatActivity() {
     private fun openExternal(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             .onFailure { Log.w(TAG, "open $url failed: $it") }
+    }
+
+    // ---------------------------------------------------------------- 外观
+
+    private val isNight: Boolean
+        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun renderAppearance() {
+        appearanceText.text = getString(
+            R.string.appearance_row,
+            getString(Appearance.labelRes(Appearance.mode(this))),
+        )
+    }
+
+    /** 三档切换：setDefaultNightMode 后 AppCompat 自动重建 Activity，无需重启 App；选择持久化在 Appearance。 */
+    private fun showAppearanceDialog() {
+        val modes = listOf(Appearance.MODE_SYSTEM, Appearance.MODE_DAY, Appearance.MODE_NIGHT)
+        val labels = modes.map { getString(Appearance.labelRes(it)) }.toTypedArray()
+        val checked = modes.indexOf(Appearance.mode(this)).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.appearance_title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                dialog.dismiss()
+                Appearance.setMode(this, modes[which])
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // ---------------------------------------------------------------- 动效
@@ -437,12 +474,18 @@ class MainActivity : AppCompatActivity() {
             interpolator = AccelerateDecelerateInterpolator()
             start()
         }
-        glowAnim = ObjectAnimator.ofFloat(connectGlow, View.ALPHA, 0.18f, 0.5f).apply {
-            duration = 1100
-            repeatCount = ObjectAnimator.INFINITE
-            repeatMode = ObjectAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            start()
+        glowAnim = if (isNight) {
+            // 深色下才用发光；白天靠按钮自身 elevation 的柔和阴影
+            ObjectAnimator.ofFloat(connectGlow, View.ALPHA, 0.18f, 0.5f).apply {
+                duration = 1100
+                repeatCount = ObjectAnimator.INFINITE
+                repeatMode = ObjectAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+                start()
+            }
+        } else {
+            connectGlow.alpha = 0f
+            null
         }
     }
 
@@ -453,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         glowAnim = null
         connectButton.scaleX = 1f
         connectButton.scaleY = 1f
-        connectGlow.alpha = 0.22f
+        connectGlow.alpha = if (isNight) 0.22f else 0f
     }
 
     // ---------------------------------------------------------------- 计时 / 流量 / 延迟

@@ -70,7 +70,9 @@ done
 
 - VpnService 全流量接管（TUN → libhev-socks5-tunnel → 本机 SOCKS5 127.0.0.1:1080）
 - Go 核心以 `jniLibs/<abi>/libourplay.so` 嵌入（nativeLibraryDir exec，绕 Android 10+ SELinux 限制）
-- 单页深色 UI：地区卡片（香港/日本/台湾/美国/韩国/东南亚/欧洲）、大圆连接按钮、连接时长、上下行流量、经隧道实测延迟
+- 单页 UI：地区卡片（香港/日本/台湾/美国/韩国/东南亚/欧洲）、大圆连接按钮、连接时长、上下行流量、经隧道实测延迟
+- **白天/夜间主题**：跟随系统默认，可在首页「外观」切 跟随系统/白天/夜间（`AppCompatDelegate` + SharedPreferences，切换即时生效）；
+  颜色走 `values/colors.xml`（白天）与 `values-night/colors.xml`（夜间）两套；白天按钮降饱和、发光改柔和阴影
 - 地区列表带滚动暗示：左右渐变遮罩 + 分页点（点按跳转），一眼可见共 7 个地区
 - **分应用代理**：默认全量；可在「分应用代理」页勾选模式（仅选中应用走 VPN），列表带搜索，改选自动重启 VPN
 - **检查更新**：首页版本号可点，有新版本显示 `v旧 → v新` 并可跳转下载；

@@ -1,16 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_root">#0F1115</color>
-    <color name="bg_card">#1A1D24</color>
-    <color name="bg_card_selected">#1E2431</color>
-    <color name="stroke_card">#262B36</color>
-    <color name="text_primary">#F2F4F8</color>
-    <color name="text_secondary">#8A93A6</color>
-    <color name="text_tertiary">#5A6377</color>
+    <!-- 白天默认（东哥 2026-11-30 定稿色板）；深色值见 values-night/colors.xml -->
+    <color name="bg_root">#F5F6FA</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_card_selected">#EEF2FF</color>
+    <color name="stroke_card">#E5E7EB</color>
+    <color name="text_primary">#111827</color>
+    <color name="text_secondary">#6B7280</color>
+    <color name="text_tertiary">#9CA3AF</color>
     <color name="brand_start">#5B8CFF</color>
     <color name="brand_end">#8B5CF6</color>
     <color name="state_idle">#6B7280</color>
-    <color name="state_connecting">#F5A524</color>
-    <color name="state_connected">#22C55E</color>
-    <color name="state_error">#F87171</color>
+    <!-- connecting/error 东哥未给白天值：按 state_connected 的同色系压深一档，保证白底可读 -->
+    <color name="state_connecting">#D97706</color>
+    <color name="state_connected">#16A34A</color>
+    <color name="state_error">#DC2626</color>
+    <!-- 渐变圆按钮：白天在品牌色上叠加 10% 白降饱和（深色用原色，见 values-night） -->
+    <color name="btn_grad_start">#6B98FF</color>
+    <color name="btn_grad_end">#976CF7</color>
+    <!-- 已连接圆按钮底色：白天浅绿，夜间深底（文字/图标用 state_connected） -->
+    <color name="bg_btn_connected">#ECFDF5</color>
+    <!-- 分页点：未选中态。白天用 text_secondary 保证可见（stroke_card 白底上几乎看不见） -->
+    <color name="dot_inactive">#6B7280</color>
 </resources>
