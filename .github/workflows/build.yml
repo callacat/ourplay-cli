@@ -145,7 +145,8 @@ jobs:
             if (-not $ok) { throw '0.0.0.0:11082 未监听（核心启动失败）' }
             $addr = (Get-NetTCPConnection -LocalPort 11082 -State Listen | Select-Object -First 1).LocalAddress
             Write-Host "listen=$addr"
-            if ($addr -ne '0.0.0.0') { throw "监听地址 $addr，期望 0.0.0.0" }
+            # Windows 上 Go 监听 0.0.0.0 可能显示为 IPv6 通配 ::（双栈覆盖 IPv4），两者都算对外开放。
+            if ($addr -notin @('0.0.0.0', '::')) { throw "监听地址 $addr，期望 0.0.0.0/::" }
 
             curl.exe -s -o NUL -m 15 --socks5-hostname 127.0.0.1:11082 https://www.cloudflare.com/cdn-cgi/trace
             if ($LASTEXITCODE -eq 0) { throw '无认证 curl 成功，认证未生效' }
