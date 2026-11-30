@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   ourplay-cli 一键系统代理（WinINET）：让 Chrome/Edge 这类跟随系统代理的程序

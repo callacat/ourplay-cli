@@ -269,6 +269,16 @@ jobs:
       - name: Gate logic self-test
         working-directory: android
         run: bash test-avd-verify.sh
+      # 同 job 内 gradle 缓存占掉一半磁盘，AVD userdata 需 ~7.4GB（run 46331231398:
+      # available 7369.86MB < need 7372.80MB）。删掉用不到的 SDK/工具链腾空间。
+      - name: Free disk space for AVD
+        run: |
+          set -e
+          df -h /
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake \
+            /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          rm -rf ~/.gradle/caches/modules-2/files-2.1 || true
+          df -h /
       - name: Enable KVM
         run: |
           set -e
@@ -282,6 +292,7 @@ jobs:
           target: google_apis
           ram-size: 2048M
           disk-size: 2048M
+          emulator-boot-timeout: 900
           force-avd-creation: false
           emulator-options: -no-window -no-boot-anim -noaudio -no-snapshot -gpu swiftshader_indirect
           disable-animations: true
