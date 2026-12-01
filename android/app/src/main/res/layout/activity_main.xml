@@ -104,12 +104,12 @@
         </HorizontalScrollView>
 
         <!-- 滚动暗示：左右边缘渐变遮罩（不挡触摸），滑到端点时自动隐藏。
-             高度与 item_region.xml 卡片一致（102dp），用 match_parent 会被 wrap_content
+             高度与 item_region.xml 卡片一致（88dp），用 match_parent 会被 wrap_content
              的 FrameLayout 撑到剩余全高，把下方按钮挤出屏幕。 -->
         <View
             android:id="@+id/regionFadeStart"
-            android:layout_width="36dp"
-            android:layout_height="102dp"
+            android:layout_width="30dp"
+            android:layout_height="88dp"
             android:layout_gravity="start"
             android:background="@drawable/bg_region_fade_start"
             android:clickable="false"
@@ -118,8 +118,8 @@
 
         <View
             android:id="@+id/regionFadeEnd"
-            android:layout_width="36dp"
-            android:layout_height="102dp"
+            android:layout_width="30dp"
+            android:layout_height="88dp"
             android:layout_gravity="end"
             android:background="@drawable/bg_region_fade_end"
             android:clickable="false"
@@ -144,13 +144,13 @@
         android:background="?attr/selectableItemBackground"
         android:clickable="true"
         android:focusable="true"
-        android:paddingStart="12dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
         android:text="@string/node_entry_auto"
         android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
+        android:textSize="16sp" />
 
     <!-- 弹性留白 -->
     <Space
@@ -161,8 +161,8 @@
     <!-- 连接按钮：外圈光晕 + 渐变圆 -->
     <FrameLayout
         android:id="@+id/connectWrapper"
-        android:layout_width="172dp"
-        android:layout_height="172dp"
+        android:layout_width="140dp"
+        android:layout_height="140dp"
         android:layout_gravity="center_horizontal">
 
         <FrameLayout
@@ -174,8 +174,8 @@
 
         <FrameLayout
             android:id="@+id/connectButton"
-            android:layout_width="150dp"
-            android:layout_height="150dp"
+            android:layout_width="122dp"
+            android:layout_height="122dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_btn_gradient"
             android:clickable="true"
@@ -192,8 +192,8 @@
 
                 <ImageView
                     android:id="@+id/connectIcon"
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_power"
                     android:tint="#FFFFFF" />
@@ -202,11 +202,11 @@
                     android:id="@+id/connectLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:letterSpacing="0.08"
                     android:text="@string/btn_connect"
                     android:textColor="#FFFFFF"
-                    android:textSize="18sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
@@ -449,12 +449,11 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:layout_marginBottom="16dp"
+        android:layout_marginBottom="8dp"
         android:gravity="center"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
+        android:minHeight="48dp"
         android:textColor="@color/text_tertiary"
-        android:textSize="10sp" />
+        android:textSize="14sp" />
 
 </LinearLayout>
 </ScrollView>
