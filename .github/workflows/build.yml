@@ -320,6 +320,10 @@ jobs:
             "https://github.com/${{ github.repository }}/releases/tag/ci-latest" > apk/ourplay-version.json
           cat apk/ourplay-version.json
           if gh release view ci-latest >/dev/null 2>&1; then
+            # 滚动预览只保留最新 APK：历史 APK 若不清，会按每次 +22MB 无限堆积
+            gh release view ci-latest --json assets --jq '.assets[].name' \
+              | grep -E '^ourplay-.*-debug\.apk$' | grep -v "ourplay-${V_NAME}-debug.apk" \
+              | while read -r old; do gh release delete-asset ci-latest "$old" -y; done
             gh release upload ci-latest apk/ourplay-*-debug.apk apk/ourplay-apk.sha256 apk/ourplay-version.json --clobber
           else
             gh release create ci-latest --prerelease --title "CI 滚动预览构建（非发版）" \
