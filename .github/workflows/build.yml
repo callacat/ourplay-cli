@@ -439,6 +439,13 @@ jobs:
         run: |
           set -e
           TAG="${{ github.ref_name }}"
+          VER="${TAG#v}"
+          # Release notes 与 CHANGELOG 同源（D9）：取本版本段落，缺失时退化为通用说明
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" {on=1; next}
+            on && /^## \\[/ {exit}
+            on {print}
+          ' CHANGELOG.md | sed '/./,$!d' > /tmp/changelog_section.txt || true
           {
             echo "ourplay-cli $TAG"
             echo ""
@@ -450,6 +457,10 @@ jobs:
             echo "- 开放监听（0.0.0.0/网卡 IP）强制 -auth user:pass，无认证拒绝启动"
             echo "- 已知限制：仅 TCP（服务端 routeMode=tcp_only），UDP 不通"
           } > /tmp/release_notes.txt
+          if [ -s /tmp/changelog_section.txt ]; then
+            { echo ""; echo "---"; echo ""; cat /tmp/changelog_section.txt; } >> /tmp/release_notes.txt
+          fi
+          cat /tmp/release_notes.txt
           gh release create "$TAG" \
             --title "ourplay-cli $TAG" \
             --notes-file /tmp/release_notes.txt \
