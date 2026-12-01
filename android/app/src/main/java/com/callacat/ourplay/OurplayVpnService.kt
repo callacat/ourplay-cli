@@ -256,6 +256,9 @@ class OurplayVpnService : VpnService() {
      */
     private fun probeDataPlane(port: Int): Boolean = try {
         Socket().use { s ->
+            // 必须在 connect 之后取流：Android 的 Socket.getInputStream/OutputStream 在未连接时抛
+            // SocketException（会被下面的 catch 吞成假失败，redroid 实锤）。
+            s.connect(InetSocketAddress("127.0.0.1", port), 3000)
             val deadline = System.nanoTime() + PROBE_BUDGET_NS
             val out = s.getOutputStream()
             val inp = s.getInputStream()
@@ -272,7 +275,6 @@ class OurplayVpnService : VpnService() {
                 }
                 return buf
             }
-            s.connect(InetSocketAddress("127.0.0.1", port), 3000)
             // 无认证握手（VPN 模式内核只听回环）
             out.write(byteArrayOf(5, 1, 0))
             out.flush()
@@ -307,7 +309,8 @@ class OurplayVpnService : VpnService() {
             }
             true
         }
-    } catch (_: Throwable) {
+    } catch (e: Throwable) {
+        Log.d(TAG, "probeDataPlane failed: $e")
         false
     }
 
