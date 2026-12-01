@@ -297,7 +297,7 @@ class OurplayVpnService : VpnService() {
             if (readN(addrLen + 2) == null) return false
             // TLS 握手（默认信任库校验 gstatic 证书）——真正读回数据才算活
             s.soTimeout = remain()
-            val tls = SSLSocketFactory.getDefault()
+            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(s, PROBE_HOST, PROBE_PORT, true) as SSLSocket
             try {
                 tls.soTimeout = remain()
