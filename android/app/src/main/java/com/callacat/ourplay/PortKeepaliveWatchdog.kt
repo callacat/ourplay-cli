@@ -22,28 +22,28 @@ private const val TAG = "ourplay-keepalive"
  */
 class PortKeepaliveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
-                Log.i(TAG, "boot completed: mode=${ConnMode.mode(context)}")
-                if (ConnMode.mode(context) == ConnMode.MODE_PORT) {
-                    checkAndRestart(context)
-                    OurplayPortKeepalive.arm(context)
-                }
+                Log.i(TAG, "boot completed: mode=${ConnMode.mode(app)}")
+                if (ConnMode.mode(app) != ConnMode.MODE_PORT) return
+                checkAndRestart(app)
+                OurplayPortKeepalive.arm(app)
             }
             OurplayPortKeepalive.ACTION_CHECK -> {
-                checkAndRestart(context)
-                OurplayPortKeepalive.arm(context)
+                // 已切回 VPN 模式：彻底停表，绝不与 VpnService 抢端口
+                if (ConnMode.mode(app) != ConnMode.MODE_PORT) {
+                    OurplayPortKeepalive.cancel(app)
+                    return
+                }
+                checkAndRestart(app)
+                OurplayPortKeepalive.arm(app)
             }
         }
     }
 
-    /** 仅端口模式下内核不在跑了就重新拉起；不是仅端口模式则停表。 */
-    private fun checkAndRestart(context: Context) {
-        val app = context.applicationContext
-        if (ConnMode.mode(app) != ConnMode.MODE_PORT) {
-            OurplayPortKeepalive.cancel(app)
-            return
-        }
+    /** 仅端口模式下内核不在跑了就重新拉起。 */
+    private fun checkAndRestart(app: Context) {
         // 判定用「内核进程是否存活」，不做端口探测：冻结的内核照样 accept 连接（0dfdead 的坑）。
         // 本进程可能是闹钟新拉起的，OurplayRuntime 内存状态不可信，再按进程名兜一层。
         if (OurplayRuntime.running || kernelProcessAlive()) return

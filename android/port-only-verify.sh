@@ -96,6 +96,13 @@ wait_core() { # $1 = 超时秒数；等 native + 通配监听同时就绪
 SHOTS="$(cd "$(dirname "$0")" && pwd)/screenshots"
 mkdir -p "$SHOTS"
 
+# 主界面是可滚动 ScrollView：模式入口在底部、连接按钮在上方，uiautomator dump 只含屏内节点。
+SIZE=$(adb shell wm size 2>/dev/null | head -1 | awk '{print $NF}')
+W=$(echo "${SIZE:-1080x1920}" | cut -dx -f1)
+H=$(echo "${SIZE:-1080x1920}" | cut -dx -f2)
+scroll_bottom() { adb shell input swipe $((W / 2)) $((H * 70 / 100)) $((W / 2)) $((H * 25 / 100)) 300 >/dev/null 2>&1 || true; }
+scroll_top() { adb shell input swipe $((W / 2)) $((H * 25 / 100)) $((W / 2)) $((H * 70 / 100)) 300 >/dev/null 2>&1 || true; }
+
 say "前置：App 停止，1080 不在通配监听"
 adb shell am force-stop "$PKG" >/dev/null 2>&1
 sleep 2
@@ -109,14 +116,15 @@ adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
 sleep 4
 
 SWITCHED=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
     if tap_text "ui_mode_$i" "VPN 模式（全流量）"; then SWITCHED=1; break; fi
+    scroll_bottom
     sleep 2
 done
 [ "$SWITCHED" = "1" ] || fail "未找到连接模式入口"
 
 PICKED=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5; do
     if tap_text "ui_mode_port_$i" "仅端口模式 · 1080"; then PICKED=1; break; fi
     sleep 2
 done
@@ -127,9 +135,12 @@ for i in 1 2 3; do
     sleep 1
 done
 
+# 连接按钮在页面上方：滚回顶部再点
+for _ in 1 2 3; do scroll_top; done
 CONNECTED=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
     if tap_text "ui_connect_$i" "连接"; then CONNECTED=1; break; fi
+    scroll_top
     sleep 2
 done
 [ "$CONNECTED" = "1" ] || fail "未找到「连接」按钮"
@@ -215,14 +226,16 @@ diag "开机自启后"
 say "验收 #2：切回 VPN 模式 → 闹钟清除 → 连接后 tun0 接管、回环监听、通配释放"
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
 sleep 4
+for _ in 1 2 3; do scroll_bottom; done
 BACK=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6; do
     if tap_text "ui_back_mode_$i" "仅端口模式 · 1080"; then BACK=1; break; fi
+    scroll_bottom
     sleep 2
 done
 [ "$BACK" = "1" ] || fail "切回 VPN：未找到模式入口"
 PICK_VPN=0
-for i in 1 2 3; do
+for i in 1 2 3 4 5; do
     if tap_text "ui_back_vpn_$i" "VPN 模式（全流量）"; then PICK_VPN=1; break; fi
     sleep 2
 done
