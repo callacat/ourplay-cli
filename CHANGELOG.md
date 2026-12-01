@@ -17,9 +17,17 @@
   - 节点切换时主动断开所有在用隧道，逼客户端重连到新节点（对应「TG 用一阵子连不上、
     重建客户端才恢复」的症状）；
   - 内核检测父进程退出即自退（Android 壳注入 `OURPLAY_PARENT_WATCH=1`），杜绝孤儿内核占着端口不响应；
-  - Android 仅端口模式持有 `PARTIAL_WAKE_LOCK`，并加内核看门狗（15s 探测、连续 3 次无响应自动重启内核）；
+  - Android 仅端口模式加进程内内核看门狗（15s 探测、连续 3 次无响应自动重启内核）；
     停止内核 SIGTERM 2s 未退则 `destroyForcibly`。
   - 回归测试：dial 卡死快速回错、连→断→再连 10 次、长连接期间新连接可用、空闲回收、节点切换断隧道。
+- **仅端口模式保活改 AlarmManager 兜底（CMP-499，移植 ccspeed CMP-495）**：
+  进程内看门狗线程在主进程被 ColorOS 回收时一起死，round44 实测仍断。新增
+  `PortKeepaliveReceiver` + `OurplayPortKeepalive`：`setExactAndAllowWhileIdle` 每 **30 分钟**
+  （非唤醒型，ccspeed 实测 10min+WAKEUP 耗电明显）检查内核进程是否存活，掉了且模式仍是
+  「仅端口」才重新拉起；被 ROM 拒绝起前台服务时降级只拉内核（关闭父进程监护防被收养自退）；
+  切回 VPN / 用户断开时同步取消闹钟，绝不与 VpnService 抢端口；BOOT_COMPLETED 开机自启；
+  精确闹钟被 Android 13+ 拒绝时自动退 `setAndAllowWhileIdle`。force-stop 清闹钟由
+  `MainActivity.onResume` 补挂。同时去掉 452b606 引入的 `PARTIAL_WAKE_LOCK`（耗电主因）。
 
 ## [1.1.0] - 2026-11-30
 

@@ -224,6 +224,9 @@ class MainActivity : AppCompatActivity() {
             renderNodeEntry()
         }
         render()
+        // force-stop 会清掉挂起的闹钟：回前台补挂。只在「已连接」时挂，避免用户主动断开后
+        // 下次回前台又被闹钟偷偷把内核拉起来。
+        if (mode == ConnMode.MODE_PORT && isOn()) OurplayPortKeepalive.arm(this)
         if (!updateChecked) {
             updateChecked = true
             checkUpdate(force = false, announce = false)
@@ -570,6 +573,8 @@ class MainActivity : AppCompatActivity() {
         val wasOn = isOn()
         mode = newMode
         ConnMode.setMode(this, newMode)
+        // 切回 VPN 模式立即停表：即便当前未连接，也不留一个 30 分钟后抢端口的闹钟。
+        if (newMode == ConnMode.MODE_VPN) OurplayPortKeepalive.cancel(this)
         render()
         if (wasOn) restartTunnel()
     }

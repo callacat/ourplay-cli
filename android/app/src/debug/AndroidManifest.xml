@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    debug 构建专用：AVD 硬门用 `am broadcast` 触发保活看门狗（release 里 receiver 不导出）。
+    壳被 kill 后系统闹钟的投递不受 exported 影响，只有 adb/shell 手动触发需要导出。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <receiver
+            android:name=".PortKeepaliveReceiver"
+            android:exported="true"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

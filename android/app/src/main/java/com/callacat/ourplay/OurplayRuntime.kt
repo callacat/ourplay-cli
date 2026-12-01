@@ -93,6 +93,7 @@ object OurplayRuntime {
         node: String,
         listen: String = LISTEN,
         auth: String = "",
+        parentWatch: Boolean = true,
     ): Boolean {
         if (process?.alive() == true) return true
         appContext = ctx.applicationContext
@@ -115,7 +116,8 @@ object OurplayRuntime {
             // 注入可达 DNS（核心 resolver.go 读取），进程已 addDisallowedApplication，可直连。
             environment()["OURPLAY_DNS"] = "223.5.5.5:53"
             // 父进程（本 App）被杀后内核不得留成孤儿占着端口不响应：核心检测到被收养即自退。
-            environment()["OURPLAY_PARENT_WATCH"] = "1"
+            // 闹钟兜底路径可能没有前台服务陪着壳进程，这种「故意脱离监护」由调用方显式关闭。
+            if (parentWatch) environment()["OURPLAY_PARENT_WATCH"] = "1"
         }
         val started = runCatching { pb.start() }
             .onFailure { Log.e(TAG, "ProcessBuilder.start failed: $it", it) }

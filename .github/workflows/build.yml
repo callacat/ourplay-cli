@@ -362,8 +362,11 @@ jobs:
           working-directory: android
           script: |
             set -e
-            chmod +x avd-verify.sh
+            chmod +x avd-verify.sh port-only-verify.sh
             bash avd-verify.sh
+            # CMP-499 仅端口模式 + AlarmManager 保活硬门（0.0.0.0:1080 监听 / 闹钟挂起与取消 /
+            # force-stop 后 ACTION_CHECK 兜底拉起 / 重启自启 / 切回 VPN 释放）
+            bash port-only-verify.sh
 
   release:
     needs: [build, android, windows-smoke]
