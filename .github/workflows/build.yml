@@ -443,7 +443,7 @@ jobs:
           # Release notes 与 CHANGELOG 同源（D9）：取本版本段落，缺失时退化为通用说明
           awk -v ver="$VER" '
             $0 ~ "^## \\[" ver "\\]" {on=1; next}
-            on && /^## \\[/ {exit}
+            on && /^## \[/ {exit}
             on {print}
           ' CHANGELOG.md | sed '/./,$!d' > /tmp/changelog_section.txt || true
           {
