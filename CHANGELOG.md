@@ -8,8 +8,9 @@
 ### Fixed
 
 - **VPN 模式断联不自愈 / UI 假绿（CMP-513，东哥真机三场景：前台长跑 / 切后台 / 换网）**：
-  - VPN 模式补齐数据面看门狗：每 15s 经 SOCKS5 CONNECT `www.gstatic.com:80` 端到端探活
-    （总预算 8s），连续 3 次失败即**完全重建**（停 hev/关 TUN/停内核 → 重建 TUN → 重启内核）；
+  - VPN 模式补齐数据面看门狗：每 15s 经 SOCKS5 CONNECT `www.gstatic.com:443` 并做真实 TLS 握手
+    端到端探活（总预算 8s；不用 80 端口——实测节点对 80 支持不一致会假失败），
+    连续 3 次失败即**完全重建**（停 hev/关 TUN/停内核 → 重建 TUN → 重启内核）；
     此前该看门狗只在「仅端口模式」存在，VPN 模式完全没有覆盖。
   - 注册网络变化回调（`registerDefaultNetworkCallback` + 全量 INTERNET 网络回调兜底），
     换网（WiFi↔蜂窝）立即触发一次探测，失败立即重建，不再等 15s 轮询。

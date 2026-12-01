@@ -23,6 +23,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * 薄壳 VpnService：建 TUN → 写 hev yml → libhev-socks5-tunnel 把 TUN 流量
@@ -143,8 +145,9 @@ class OurplayVpnService : VpnService() {
         vpnWatchdog = vpn
         watchdogThread = Thread({
             var fails = 0
-            var immediate = false
+            var woken = false
             var startedAt = System.currentTimeMillis()
+            var lastProbeEnd = 0L
             try {
                 while (watchdogRunning) {
                     // 内核启动宽限期：ready 之前不计数，避免把「正在启动」误判成故障
@@ -154,32 +157,48 @@ class OurplayVpnService : VpnService() {
                         Thread.sleep(500)
                         continue
                     }
+                    // 探测节流：网络回调可能连发，最少隔 2s 再探，避免惊群把失败次数瞬间叠满
+                    val gap = System.currentTimeMillis() - lastProbeEnd
+                    if (gap < PROBE_MIN_GAP_MS) Thread.sleep(PROBE_MIN_GAP_MS - gap)
+
+                    val wasHealthy = OurplayRuntime.healthy
+                    val settled = System.currentTimeMillis() - startedAt > START_GRACE_MS
                     val ok = if (vpn) probeDataPlane(port) else probeCore(port)
+                    lastProbeEnd = System.currentTimeMillis()
                     if (ok) {
                         fails = 0
                         OurplayRuntime.markHealthy()
-                        immediate = waitNext(vpn)
-                        continue
-                    }
-                    fails++
-                    Log.w(TAG, "core watchdog: 无响应 $fails/3 mode=${if (vpn) "vpn" else "port"}")
-                    // 网络变化的失败要立即重建；但启动/重建宽限期内先按常规累计，
-                    // 避免 VPN 接口/底层网卡重配期间的瞬时抖动触发「重建→又抖动」惊群。
-                    val settled = System.currentTimeMillis() - startedAt > START_GRACE_MS
-                    if ((immediate && settled) || fails >= FAIL_THRESHOLD) {
-                        val reason = if (immediate && settled) "network-change" else "probe-fail"
-                        fails = 0
-                        immediate = false
-                        OurplayRuntime.markUnhealthy("$reason probe failed")
-                        val rebuilt = if (vpn) rebuildVpn(reason) else restartPortCore()
-                        Log.i(TAG, "[watchdog] rebuild reason=$reason ok=$rebuilt")
-                        if (rebuilt) {
-                            // 重置宽限期，立即进入「等内核起来 → 马上复探」快速回绿
-                            startedAt = System.currentTimeMillis()
-                            continue
+                    } else {
+                        Log.w(TAG, "core watchdog: 无响应 mode=${if (vpn) "vpn" else "port"} woken=$woken fails=${fails + 1}/3")
+                        // 本来健康、被网络变化唤醒后探测失败 → 立即重建（换网/底层隧道已坏）。
+                        // 定时轮询（非唤醒）失败才累计计数，连续 3 次重建；
+                        // 唤醒但本来就不健康（启动/重建中）不计数，靠定时轮询稳步判定，避免抖动惊群。
+                        if (woken && wasHealthy && settled) {
+                            fails = 0
+                            OurplayRuntime.markUnhealthy("network-change probe failed")
+                            val rebuilt = if (vpn) rebuildVpn("network-change") else restartPortCore()
+                            Log.i(TAG, "[watchdog] rebuild reason=network-change ok=$rebuilt")
+                            if (rebuilt) {
+                                startedAt = System.currentTimeMillis()
+                                woken = false
+                                continue
+                            }
+                        } else if (!woken) {
+                            fails++
+                            if (fails >= FAIL_THRESHOLD) {
+                                fails = 0
+                                OurplayRuntime.markUnhealthy("probe-fail")
+                                val rebuilt = if (vpn) rebuildVpn("probe-fail") else restartPortCore()
+                                Log.i(TAG, "[watchdog] rebuild reason=probe-fail ok=$rebuilt")
+                                if (rebuilt) {
+                                    startedAt = System.currentTimeMillis()
+                                    woken = false
+                                    continue
+                                }
+                            }
                         }
                     }
-                    immediate = waitNext(vpn)
+                    woken = waitNext(vpn)
                 }
             } catch (_: InterruptedException) {
                 // 正常停止
@@ -231,8 +250,9 @@ class OurplayVpnService : VpnService() {
     }
 
     /**
-     * VPN 模式端到端探针：SOCKS5 CONNECT www.gstatic.com:80 → 发一个 GET → 读回 ≥1 字节。
-     * 总预算 8s（含握手、建连、首包），只认真正拿到数据，避免「内核在听但隧道死了」假活。
+     * VPN 模式端到端探针：SOCKS5 CONNECT www.gstatic.com:443 → 在其上做一次真实 TLS 握手。
+     * 拿到 ServerHello/证书即证明「内核在听 + 隧道能真正出网 + 数据面能回包」，
+     * 避免「CONNECT 成功但数据黑洞」的假活。总预算 8s。
      */
     private fun probeDataPlane(port: Int): Boolean = try {
         Socket().use { s ->
@@ -258,10 +278,10 @@ class OurplayVpnService : VpnService() {
             out.flush()
             val hello = readN(2) ?: return false
             if (hello[0].toInt() != 5 || hello[1].toInt() != 0) return false
-            // CONNECT 域名:80
+            // CONNECT 域名:443（443 = 0x01BB）
             out.write(byteArrayOf(5, 1, 0, 3, PROBE_HOST.length.toByte()))
             out.write(PROBE_HOST.toByteArray(Charsets.US_ASCII))
-            out.write(byteArrayOf(0, 80))
+            out.write(byteArrayOf(0x01, 0xBB.toByte()))
             out.flush()
             val resp = readN(4) ?: return false
             if (resp[0].toInt() != 5 || resp[1].toInt() != 0) return false
@@ -275,13 +295,17 @@ class OurplayVpnService : VpnService() {
                 else -> return false
             }
             if (readN(addrLen + 2) == null) return false
-            out.write(
-                "GET / HTTP/1.1\r\nHost: $PROBE_HOST\r\nConnection: close\r\n\r\n"
-                    .toByteArray(Charsets.US_ASCII),
-            )
-            out.flush()
+            // TLS 握手（默认信任库校验 gstatic 证书）——真正读回数据才算活
             s.soTimeout = remain()
-            inp.read() >= 0
+            val tls = SSLSocketFactory.getDefault()
+                .createSocket(s, PROBE_HOST, PROBE_PORT, true) as SSLSocket
+            try {
+                tls.soTimeout = remain()
+                tls.startHandshake()
+            } finally {
+                runCatching { tls.close() }
+            }
+            true
         }
     } catch (_: Throwable) {
         false
@@ -563,10 +587,17 @@ class OurplayVpnService : VpnService() {
         private const val PROBE_INTERVAL_MS = 15_000L
         private const val FAIL_THRESHOLD = 3
         private const val START_GRACE_MS = 30_000L
-        /** 端到端探针：CONNECT 目标:80 后发 GET 读首包，总预算 8s。 */
+        /**
+         * 端到端探针：CONNECT www.gstatic.com:443 后做一次真实 TLS 握手，总预算 8s。
+         * 不用 80 端口：实测加速节点对 80 支持不一致（同一节点 443 通、80 不通），
+         * 拿 80 当判据会假失败并触发重建风暴（redroid 2026-12-01 实锤）。
+         */
         private const val PROBE_HOST = "www.gstatic.com"
+        private const val PROBE_PORT = 443
         private const val PROBE_BUDGET_MS = 8000
         private const val PROBE_BUDGET_NS = 8_000_000_000L
+        /** 两次探测之间的最小间隔（网络回调可能连发）。 */
+        private const val PROBE_MIN_GAP_MS = 2000L
 
         private const val CHANNEL_ID = "ourplay_vpn"
         private const val NOTIFICATION_ID = 1001
