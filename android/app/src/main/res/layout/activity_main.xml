@@ -104,12 +104,12 @@
         </HorizontalScrollView>
 
         <!-- 滚动暗示：左右边缘渐变遮罩（不挡触摸），滑到端点时自动隐藏。
-             高度与 item_region.xml 卡片一致（88dp），用 match_parent 会被 wrap_content
+             高度与 item_region.xml 卡片一致（96dp），用 match_parent 会被 wrap_content
              的 FrameLayout 撑到剩余全高，把下方按钮挤出屏幕。 -->
         <View
             android:id="@+id/regionFadeStart"
             android:layout_width="30dp"
-            android:layout_height="88dp"
+            android:layout_height="96dp"
             android:layout_gravity="start"
             android:background="@drawable/bg_region_fade_start"
             android:clickable="false"
@@ -119,7 +119,7 @@
         <View
             android:id="@+id/regionFadeEnd"
             android:layout_width="30dp"
-            android:layout_height="88dp"
+            android:layout_height="96dp"
             android:layout_gravity="end"
             android:background="@drawable/bg_region_fade_end"
             android:clickable="false"
@@ -140,7 +140,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="24dp"
         android:background="?attr/selectableItemBackground"
         android:clickable="true"
         android:focusable="true"
