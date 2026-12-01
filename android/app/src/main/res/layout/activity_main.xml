@@ -272,7 +272,7 @@
     <LinearLayout
         android:id="@+id/perAppRow"
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:layout_weight="1"
         android:background="@drawable/bg_card"
         android:clickable="true"
@@ -281,7 +281,7 @@
         android:gravity="center_vertical"
         android:minHeight="72dp"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
+        android:paddingStart="14dp"
         android:paddingTop="14dp"
         android:paddingEnd="16dp"
         android:paddingBottom="14dp">
@@ -296,7 +296,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -305,6 +305,8 @@
                 android:layout_height="wrap_content"
                 android:text="@string/perapp_entry"
                 android:textColor="@color/text_primary"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textSize="15sp" />
 
             <TextView
@@ -329,7 +331,7 @@
     <LinearLayout
         android:id="@+id/appearanceRow"
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:layout_marginStart="8dp"
         android:layout_weight="1"
         android:background="@drawable/bg_card"
@@ -339,7 +341,7 @@
         android:gravity="center_vertical"
         android:minHeight="72dp"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
+        android:paddingStart="14dp"
         android:paddingTop="14dp"
         android:paddingEnd="16dp"
         android:paddingBottom="14dp">
@@ -354,7 +356,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -363,6 +365,8 @@
                 android:layout_height="wrap_content"
                 android:text="@string/appearance_title"
                 android:textColor="@color/text_primary"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textSize="15sp" />
 
             <TextView
@@ -399,7 +403,7 @@
         android:gravity="center_vertical"
         android:minHeight="72dp"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
+        android:paddingStart="14dp"
         android:paddingTop="14dp"
         android:paddingEnd="16dp"
         android:paddingBottom="14dp">
@@ -414,7 +418,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
