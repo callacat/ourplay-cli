@@ -131,6 +131,9 @@ done
   CI 同时在 ci-latest 附带 `ourplay-version.json`（`{"version","url"}` 清单），作为备用版本源
 - DNS 走底层网络直连（隧道仅 TCP，UDP 不进 TUN），LAN / CGNAT 网段排除，内网管理面不失联
 - 切换地区 = 重启隧道（Go 进程以新 `-region` 重启）
+- **断联自愈**：VPN 模式下每 15s 经隧道做一次端到端探活（SOCKS5 CONNECT + TLS 握手），
+  连续 3 次失败即整体重建（停 hev / 关 TUN / 重启内核）；网络切换（WiFi↔蜂窝）立即触发探测与重建；
+  数据面不通时首页显示「重连中（自动恢复）」而非「已连接」，不再出现「假绿」
 
 APK 由 CI 构建，push main 时覆盖发布到 **ci-latest**（滚动预览 prerelease，非发版）：
 `https://github.com/callacat/ourplay-cli/releases/tag/ci-latest`。tag 发布时随正式 Release 附出。
