@@ -66,6 +66,10 @@ class PortKeepaliveReceiver : BroadcastReceiver() {
                         auth = ConnMode.auth(app),
                         parentWatch = false,
                     )
+                }.onSuccess {
+                    // 这条兜底路径没有前台服务/看门狗陪着，healthy 永远不会被探测置真；
+                    // 内核刚拉起视作可用，否则用户打开 App 会一直停在「重连中」。
+                    OurplayRuntime.markHealthy()
                 }.onFailure { e -> Log.w(TAG, "kernel-only restart failed: $e") }
             }
     }

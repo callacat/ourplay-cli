@@ -187,6 +187,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         lifecycleScope.launch {
+            OurplayRuntime.healthyFlow.collect { render() }
+        }
+        lifecycleScope.launch {
             OurplayRuntime.pinFallback.collect { addr ->
                 if (selectedNode.isNotEmpty()) {
                     selectedNode = ""
@@ -327,7 +330,8 @@ class MainActivity : AppCompatActivity() {
                 if (selected) R.drawable.bg_card_selected else R.drawable.bg_card,
             )
             card.root.alpha = if (selected) 1f else 0.72f
-            val ms = if (selected && core.ready) latencyMs else null
+            // 数据面不健康时延迟数字一并置「—」，不再展示旧值营造假活
+            val ms = if (selected && core.ready && OurplayRuntime.healthy) latencyMs else null
             card.latency.text = if (ms != null) {
                 getString(R.string.latency_ms, ms)
             } else {
@@ -406,12 +410,23 @@ class MainActivity : AppCompatActivity() {
         if (!::statusDot.isInitialized) return
         val core = OurplayRuntime.coreFlow.value
         val running = OurplayRuntime.running
-        val connected = wantVpn && running && core.ready
-        val connecting = wantVpn && !connected
+        val healthy = OurplayRuntime.healthy
+        val ready = running && core.ready
+        // 连接 = 内核在听（ready）且看门狗端到端探测确认数据面通（healthy）；
+        // 内核活着但数据面死了不再显示「已连接」（CMP-513）。
+        val connected = wantVpn && ready && healthy
+        val sinceReady = if (core.ready && core.since > 0L) {
+            System.currentTimeMillis() - core.since
+        } else {
+            Long.MAX_VALUE
+        }
+        // 刚 ready 的几秒内仍属「首次建链」，避免短暂显示「重连中」
+        val reconnecting = wantVpn && ready && !healthy && sinceReady > CONNECT_SETTLE_MS
+        val connecting = wantVpn && !connected && !reconnecting
 
         val dotColor = when {
             connected -> R.color.state_connected
-            connecting -> R.color.state_connecting
+            reconnecting || connecting -> R.color.state_connecting
             else -> R.color.state_idle
         }
         statusDot.backgroundTintList =
@@ -423,6 +438,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     R.string.status_connected
                 }
+                reconnecting -> R.string.status_reconnecting
                 connecting -> R.string.status_connecting
                 else -> R.string.status_idle
             },
@@ -430,12 +446,16 @@ class MainActivity : AppCompatActivity() {
         statusText.setTextColor(
             ContextCompat.getColor(
                 this,
-                if (connected) R.color.state_connected else R.color.text_secondary,
+                when {
+                    connected -> R.color.state_connected
+                    reconnecting -> R.color.state_connecting
+                    else -> R.color.text_secondary
+                },
             ),
         )
 
         when {
-            connected -> {
+            connected || reconnecting -> {
                 connectButton.setBackgroundResource(R.drawable.bg_btn_connected)
                 connectLabel.setText(R.string.btn_disconnect)
                 connectLabel.setTextColor(ContextCompat.getColor(this, R.color.state_connected))
@@ -467,6 +487,7 @@ class MainActivity : AppCompatActivity() {
                     getString(R.string.session_connected, region)
                 }
             }
+            reconnecting -> getString(R.string.status_reconnecting)
             connecting -> getString(R.string.status_connecting)
             else -> getString(R.string.session_idle)
         }
@@ -742,11 +763,20 @@ class MainActivity : AppCompatActivity() {
     private fun restartLatencyPolling() {
         latencyJob?.cancel()
         latencyJob = lifecycleScope.launch {
+            var fails = 0
             while (isActive) {
                 val ms = withContext(Dispatchers.IO) { measureLatency() }
                 if (ms != null) {
+                    fails = 0
                     latencyMs = ms
                     renderCards()
+                } else {
+                    fails++
+                    // 连续 2 次失败才清为「—」：单次抖动不闪，也不留下旧值装活
+                    if (fails >= 2 && latencyMs != null) {
+                        latencyMs = null
+                        renderCards()
+                    }
                 }
                 delay(8000)
             }
@@ -922,6 +952,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "ourplay-main"
+        /** 刚 ready 后的「首次建链」窗口，期间未探测成功仍按连接中处理，不显示重连中。 */
+        private const val CONNECT_SETTLE_MS = 8000L
         private const val REQ_VPN = 1001
         private const val REQ_NODES = 1002
         private const val REQ_NOTIF = 1003

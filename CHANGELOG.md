@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **VPN 模式断联不自愈 / UI 假绿（CMP-513，东哥真机三场景：前台长跑 / 切后台 / 换网）**：
+  - VPN 模式补齐数据面看门狗：每 15s 经 SOCKS5 CONNECT `www.gstatic.com:80` 端到端探活
+    （总预算 8s），连续 3 次失败即**完全重建**（停 hev/关 TUN/停内核 → 重建 TUN → 重启内核）；
+    此前该看门狗只在「仅端口模式」存在，VPN 模式完全没有覆盖。
+  - 注册网络变化回调（`registerDefaultNetworkCallback` + 全量 INTERNET 网络回调兜底），
+    换网（WiFi↔蜂窝）立即触发一次探测，失败立即重建，不再等 15s 轮询。
+  - UI 真实健康态：新增 `OurplayRuntime.healthy`，连接判定改为「内核在听（ready）**且**数据面探测通
+    （healthy）」；数据面死亡时显示「重连中（自动恢复）」而非「已连接」，延迟数字置「—」，
+    不再出现「显示已连接、实际无网」。
+  - 可观测：重建时打 `[watchdog] rebuild reason=<why> ok=<bool>` 并记录最近一次重建原因。
+
 ## [1.1.3] - 2026-12-01
 
 ### Fixed

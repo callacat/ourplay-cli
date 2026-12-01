@@ -43,7 +43,8 @@ object OurplayRuntime {
     private const val TAG = "ourplay-runtime"
 
     /** VPN 模式固定回环：TUN 流量由 hev 转发到本机，不对外开端口。 */
-    const val LISTEN = "127.0.0.1:1080"
+    const val VPN_PORT = 1080
+    const val LISTEN = "127.0.0.1:$VPN_PORT"
 
     @Volatile
     private var process: Process? = null
@@ -53,6 +54,39 @@ object OurplayRuntime {
 
     private val _core = MutableStateFlow(CoreStatus())
     val coreFlow = _core.asStateFlow()
+
+    /**
+     * 数据面健康态：由看门狗端到端探测维护，ready 只说明 SOCKS5 在听，
+     * healthy 才说明经隧道能真正取到数据（CMP-513：内核活着但数据面死了要能区分）。
+     */
+    private val _healthy = MutableStateFlow(false)
+    val healthyFlow = _healthy.asStateFlow()
+
+    val healthy: Boolean
+        get() = _healthy.value
+
+    /** 看门狗探测成功时置真，让 UI 从「重连中」切回「已连接」。 */
+    fun markHealthy() {
+        if (!_healthy.value) {
+            _healthy.value = true
+            Log.i(TAG, "data plane healthy")
+        }
+    }
+
+    /** 探测失败时置假；UI 据此显示「重连中（自动恢复）」而非假绿。 */
+    fun markUnhealthy(reason: String) {
+        if (_healthy.value) Log.w(TAG, "data plane unhealthy: $reason")
+        _healthy.value = false
+    }
+
+    /** 最近一次看门狗重建原因，真机复现时结合 logcat 的 [watchdog] rebuild 行定位。 */
+    @Volatile
+    var lastRebuild: String = ""
+        private set
+
+    fun noteRebuild(reason: String) {
+        lastRebuild = reason
+    }
 
     @Volatile
     var lastLog: String = ""
@@ -124,6 +158,7 @@ object OurplayRuntime {
             .getOrNull() ?: return false
         process = started
         _core.value = CoreStatus()
+        _healthy.value = false
         _running.value = true
         Thread({ drainLog(started) }, "ourplay-log").apply { isDaemon = true }.start()
         lastLog = if (node.isBlank()) "started region=$region" else "started region=$region node=$node"
@@ -136,6 +171,7 @@ object OurplayRuntime {
         val p = process
         process = null
         _running.value = false
+        _healthy.value = false
         _core.value = CoreStatus()
         if (p != null) {
             runCatching { p.destroy() }
@@ -203,6 +239,7 @@ object OurplayRuntime {
             if (process === p) {
                 process = null
                 _running.value = false
+                _healthy.value = false
                 _core.value = CoreStatus()
             }
         }
