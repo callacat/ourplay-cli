@@ -185,6 +185,11 @@ class OurplayVpnService : VpnService() {
                             }
                         } else if (!woken) {
                             fails++
+                            // 连续 2 次失败（≈30s）就先把 UI 拉到「重连中」，别再假绿；
+                            // 第 3 次才真正重建，避免单次抖动误重建。
+                            if (fails >= FAIL_THRESHOLD - 1) {
+                                OurplayRuntime.markUnhealthy("probe-fail")
+                            }
                             if (fails >= FAIL_THRESHOLD) {
                                 fails = 0
                                 OurplayRuntime.markUnhealthy("probe-fail")
