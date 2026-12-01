@@ -44,8 +44,11 @@ native_pids() {
     adb shell "ps -A 2>/dev/null | grep -E 'libourplay\.so' | grep -v grep" | tr -d '\r'
 }
 
+# 只取「Pending alarm batches」段：dumpsys alarm 的 Alarm Stats 历史区取消后仍会保留条目，
+# 不能直接 grep 包名。挂起项是带 Alarm{...包名} 的行。
 ourplay_alarms() {
-    adb shell "dumpsys alarm 2>/dev/null" | tr -d '\r' | grep -i 'callacat.ourplay' | head -5
+    adb shell "dumpsys alarm 2>/dev/null" | tr -d '\r' \
+        | grep -E 'Alarm\{[^}]*callacat\.ourplay' | head -5
 }
 
 diag() {
@@ -252,8 +255,10 @@ for i in $(seq 1 15); do
     sleep 2
 done
 if [ "$AUTO" = "0" ]; then
-    for i in 1 2 3; do
+    for _ in 1 2 3; do scroll_top; done
+    for i in 1 2 3 4 5; do
         tap_text "ui_vpn_connect_$i" "连接" && break
+        scroll_top
         sleep 2
     done
     for i in 1 2 3; do
